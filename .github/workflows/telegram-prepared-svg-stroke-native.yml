@@ -1,0 +1,143 @@
+name: Telegram prepared SVG cap and join native gate
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  prepared-svg-stroke-native:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - name: Verify the prepared raster against the direct SVG raster
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_sha=6182b505c25041f4d12aea5d23d90be9478c325e
+          tmp="$(mktemp -d "$RUNNER_TEMP/telegram-prepared-svg.XXXXXX")"
+          src="$tmp/src"
+          mkdir "$tmp/home" "$tmp/tmp"
+          developer_dir=/Applications/Xcode_26.6.app/Contents/Developer
+          clean=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C" "DEVELOPER_DIR=$developer_dir")
+          git_cmd=("${clean[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https git -c credential.helper= -c http.extraHeader=)
+          test "$(uname -m)" = x86_64
+          sw_vers
+          "${clean[@]}" xcodebuild -version | grep -Fx "Build version 17F113"
+          "${clean[@]}" xcrun swift --version
+          "${git_cmd[@]}" init -q --template= "$src"
+          cd "$src"
+          "${git_cmd[@]}" config core.hooksPath /dev/null
+          "${git_cmd[@]}" remote add origin https://github.com/TelegramMessenger/telegram-macos.git
+          "${git_cmd[@]}" config remote.origin.promisor true
+          "${git_cmd[@]}" config remote.origin.partialclonefilter blob:none
+          "${git_cmd[@]}" fetch --depth=1 --no-tags --no-recurse-submodules --filter=blob:none origin "$source_sha"
+          test "$("${git_cmd[@]}" rev-parse "FETCH_HEAD^{commit}")" = "$source_sha"
+          "${git_cmd[@]}" sparse-checkout set --no-cone /packages/Svg/
+          "${git_cmd[@]}" checkout -q --detach FETCH_HEAD
+          test "$("${git_cmd[@]}" rev-parse HEAD)" = "$source_sha"
+          test "$("${git_cmd[@]}" rev-parse HEAD:packages/Svg/Package.swift)" = eebcfcad3e755e0a323374f546aed6a570cbfbdb
+          test "$("${git_cmd[@]}" rev-parse HEAD:packages/Svg/Sources/Svg.m)" = 98ca01f4fcd1f7e0a02c677257bcb8b5fe9d85ef
+          test "$("${git_cmd[@]}" rev-parse HEAD:packages/Svg/PublicHeaders/Svg/Svg.h)" = 23d00790ac29771cfeee142acd7fc3308bf8425c
+          test -z "$("${git_cmd[@]}" status --porcelain --untracked-files=all)"
+          printf "Telegram macOS pin: %s\n" "$source_sha"
+          cat > "$tmp/test.patch" <<'TEST_PATCH'
+          diff --git a/packages/Svg/Package.swift b/packages/Svg/Package.swift
+          --- a/packages/Svg/Package.swift
+          +++ b/packages/Svg/Package.swift
+          @@ -17,4 +17,6 @@
+           #if !os(macOS)
+           package.products.removeAll { $0.name == "Svg" }
+           package.targets.removeAll { $0.name == "Svg" }
+          +#else
+          +package.targets.append(.testTarget(name: "SvgRenderingTests", dependencies: ["Svg"]))
+           #endif
+          diff --git a/packages/Svg/Tests/SvgRenderingTests/PreparedSvgStrokeTests.swift b/packages/Svg/Tests/SvgRenderingTests/PreparedSvgStrokeTests.swift
+          new file mode 100644
+          --- /dev/null
+          +++ b/packages/Svg/Tests/SvgRenderingTests/PreparedSvgStrokeTests.swift
+          @@ -0,0 +1,46 @@
+          +import CoreGraphics
+          +import Foundation
+          +import Svg
+          +import XCTest
+          +
+          +final class PreparedSvgStrokeTests: XCTestCase {
+          +    private func strokeCoverage(_ image: CGImage) throws -> [Bool] {
+          +        let raw = try XCTUnwrap(image.dataProvider?.data)
+          +        let bytes = [UInt8](raw as Data)
+          +        let valid = image.bitsPerPixel == 32 && image.bitsPerComponent == 8
+          +            && image.alphaInfo == .premultipliedFirst
+          +            && image.bitmapInfo.intersection(.byteOrderMask) == .byteOrder32Little
+          +            && image.bytesPerRow >= image.width * 4
+          +            && bytes.count >= image.height * image.bytesPerRow
+          +        let pixels = try XCTUnwrap(valid ? bytes : nil)
+          +        return (0..<image.height).flatMap { row in
+          +            (0..<image.width).map { column in pixels[row * image.bytesPerRow + column * 4] > 127 }
+          +        }
+          +    }
+          +
+          +    func testPreparedStrokeKeepsItsOwnCapAndJoin() throws {
+          +        let background = CGColor(gray: 0, alpha: 1)
+          +        let foreground = CGColor(gray: 1, alpha: 1)
+          +        let styles = [("butt", "round"), ("round", "bevel"), ("square", "miter")]
+          +        for (cap, join) in styles {
+          +            let source = Data("""
+          +            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+          +              <path d="M 16 44 L 32 20 L 48 44" fill="none" stroke="#fff" stroke-width="10"
+          +                    stroke-linecap="\(cap)" stroke-linejoin="\(join)" stroke-miterlimit="4"/>
+          +            </svg>
+          +            """.utf8)
+          +            let commands = try XCTUnwrap(prepareSvgImage(source))
+          +            for scale in [CGFloat(1), 2, 3] {
+          +                let direct = try XCTUnwrap(createSvgImage(source, .zero, background, foreground, scale, false))
+          +                let prepared = try XCTUnwrap(createPreparedSvgImage(commands, .zero, background, scale))
+          +                let dimension = 64 * Int(scale)
+          +                XCTAssertEqual([direct.width, direct.height], [dimension, dimension])
+          +                XCTAssertEqual([prepared.width, prepared.height], [dimension, dimension])
+          +                let expected = try strokeCoverage(direct)
+          +                let actual = try strokeCoverage(prepared)
+          +                XCTAssertTrue(expected.contains(true) && expected.contains(false))
+          +                XCTAssertTrue(actual == expected, "PREPARED_SVG_STROKE_COVERAGE \(cap)/\(join) @ \(Int(scale))x")
+          +            }
+          +        }
+          +    }
+          +}
+          TEST_PATCH
+          cat > "$tmp/fix.patch" <<'FIX_PATCH'
+          diff --git a/packages/Svg/Sources/Svg.m b/packages/Svg/Sources/Svg.m
+          --- a/packages/Svg/Sources/Svg.m
+          +++ b/packages/Svg/Sources/Svg.m
+          @@ -758,7 +758,7 @@ CGImageRef _Nullable createPreparedSvgImage(NSData * _Nonnull data, CGSize size,
+                           CGContextSetMiterLimit(context, cmd.miterLimit);
+                           CGContextSetLineWidth(context, cmd.lineWidth);
+                           CGContextSetLineCap(context, cmd.cap);
+          -                CGContextSetLineCap(context, cmd.join);
+          +                CGContextSetLineJoin(context, cmd.join);
+                           break;
+                       case SvgBeginPath: CGContextBeginPath(context); break;
+                       case SvgMove: CGContextMoveToPoint(context, cmd.x1, cmd.y1); break;
+          FIX_PATCH
+          "${git_cmd[@]}" apply --index --check --whitespace=error-all "$tmp/test.patch"
+          "${git_cmd[@]}" apply --index --whitespace=error-all "$tmp/test.patch"
+          expected_red=$(printf 'M\tpackages/Svg/Package.swift\nA\tpackages/Svg/Tests/SvgRenderingTests/PreparedSvgStrokeTests.swift\n')
+          test "$("${git_cmd[@]}" diff --cached --name-status)" = "$expected_red"
+          "${git_cmd[@]}" diff --cached --check
+          "${git_cmd[@]}" diff --exit-code
+          args=(--package-path "$src/packages/Svg" --scratch-path "$tmp/build" --jobs 2)
+          rc=0
+          "${clean[@]}" xcrun swift test "${args[@]}" --filter "PreparedSvgStrokeTests" >"$tmp/before.log" 2>&1 || rc=$?
+          tail -n 120 "$tmp/before.log"
+          test "$rc" -ne 0
+          grep -E "Test Case .*testPreparedStrokeKeepsItsOwnCapAndJoin.*failed" "$tmp/before.log"
+          grep -E "PreparedSvgStrokeTests[.]swift:[0-9]+: error:.*testPreparedStrokeKeepsItsOwnCapAndJoin.*XCTAssertTrue failed.*PREPARED_SVG_STROKE_COVERAGE butt/round @ 1x" "$tmp/before.log"
+          printf "%s\n" TELEGRAM_PREPARED_SVG_STROKE_NATIVE_RED_CONFIRMED
+          "${git_cmd[@]}" apply --index --check --whitespace=error-all "$tmp/fix.patch"
+          "${git_cmd[@]}" apply --index --whitespace=error-all "$tmp/fix.patch"
+          expected_green=$(printf 'M\tpackages/Svg/Package.swift\nM\tpackages/Svg/Sources/Svg.m\nA\tpackages/Svg/Tests/SvgRenderingTests/PreparedSvgStrokeTests.swift\n')
+          test "$("${git_cmd[@]}" diff --cached --name-status)" = "$expected_green"
+          "${git_cmd[@]}" diff --cached --check
+          "${git_cmd[@]}" diff --exit-code
+          "${clean[@]}" xcrun swift test "${args[@]}" 2>&1 | tee "$tmp/after.log"
+          for name in testPreparedStrokeKeepsItsOwnCapAndJoin testCanvas testPlayback testInvalidOperandsDoNotPublishPartialCommands; do
+            grep -E "Test Case .*${name}.*passed" "$tmp/after.log"
+          done
+          grep -E "Executed 4 tests?, with 0 failures" "$tmp/after.log"
+          printf "%s\n" TELEGRAM_PREPARED_SVG_STROKE_NATIVE_RED_GREEN_VERIFIED
