@@ -1,0 +1,40 @@
+name: Loom shot batch reference validation
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  shot-docs-full-portable:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Run all portable tests on the exact shot documentation branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=1308f5e3a95838b1f4e13904f1362a78fba3b7cd
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=1 --no-tags --no-recurse-submodules https://github.com/veniamin-tsaryuk-kowalt/Loom.git "$pin"
+          test "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" = "$pin"
+          git -C "$src" -c credential.helper= checkout -q --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+          printf 'Loom commit: %s\n' "$pin"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C")
+          cd "$src"
+          export LOOM_PORTABLE=1
+          runenv+=("LOOM_PORTABLE=1")
+          swift --version
+          test -z "$(git status --porcelain --untracked-files=all)"
+          grep -F 'for dark in scenario.theme == nil ? [false, true] : [false]' Sources/LoomTools/Developer/Command.swift
+          grep -F 'if rightToLeft { scenario.direction = "rtl" }' Sources/LoomTools/Developer/Command.swift
+          grep -F -- '<screen>-<scenario>[-dark][-rtl].png' docs/tools/cli.md
+          grep -F 'A scenario that sets a theme is rendered once' docs/tools/cli.md
+          printf '%s\n' LOOM_SHOT_DOCS_SOURCE_CONTRACT_VERIFIED
+          "${runenv[@]}" swift test --package-path "$src" --scratch-path "$tmp/portable-full" --jobs 2 2>&1 | tee "$tmp/portable.log"
+
+          grep -F "Test Suite 'All tests' passed" "$tmp/portable.log"
+          printf '%s\n' LOOM_SHOT_DOCS_FULL_PORTABLE_VERIFIED
