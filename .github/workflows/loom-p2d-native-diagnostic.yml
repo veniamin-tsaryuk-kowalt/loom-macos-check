@@ -1,0 +1,127 @@
+name: Loom p2d native compiler diagnostics
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  p2d-native-diagnostic:
+    runs-on: macos-26-intel
+    timeout-minutes: 55
+    steps:
+      - name: Capture the first native build diagnostic and distinguish XCTest results
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=7f4beb3fb3f03eba0b38fe3131d116cf85a8be27
+          red=caf6aba8e676e2d4709eae74b5bd9dfbd7cf756b
+          green=bbb90b200fd80e8633935aa8ed50cb160d9dc031
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-p2d-diagnostic.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=3 --no-tags --no-recurse-submodules https://github.com/veniamin-tsaryuk-kowalt/Loom.git "$green"
+          cd "$src"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$green"
+          test "$(git rev-parse "$green^")" = "$red"
+          test "$(git rev-parse "$red^")" = "$base"
+          test "$(git diff --name-only "$base" "$red")" = 'Tests/Loom2DTests/GameCoreTests.swift'
+          test "$(git diff --name-only "$red" "$green")" = 'Sources/Loom2D/Game2D.swift'
+          git diff --check "$base" "$green"
+          mkdir "$tmp/home" "$tmp/tmp"
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C" "DEVELOPER_DIR=$DEVELOPER_DIR")
+          args=(--package-path "$src" --scratch-path "$tmp/build" --jobs 2)
+          test "$(uname -m)" = x86_64
+          uname -m
+          sw_vers
+          df -h "$RUNNER_TEMP"
+          xcodebuild -version | grep -Fx 'Build version 17F113'
+          "${runenv[@]}" xcrun swift --version
+
+          # Stream only Swift output from the isolated, credential-free public checkout.
+          # Capture both command and tee independently, including failure under pipefail.
+          run_logged() {
+            local log="$1" started=$SECONDS
+            local -a codes
+            shift
+            if "$@" 2>&1 | tee "$log"; then
+              codes=("${PIPESTATUS[@]}")
+            else
+              codes=("${PIPESTATUS[@]}")
+            fi
+            printf 'Swift phase: %s (%ss, command=%s, tee=%s)\n' "$log" "$((SECONDS - started))" "${codes[0]}" "${codes[1]}"
+            if (( codes[1] != 0 )); then
+              echo "Log write failed; this is infrastructure, not an XCTest result." >&2
+              return 125
+            fi
+            return "${codes[0]}"
+          }
+          earliest_build_diagnostic() {
+            awk '
+              !located && /^[^:]+:[0-9]+(:[0-9]+)?: (fatal )?error:/ {
+                located = NR ": " $0
+              }
+              !generic && /(^|[[:space:]])(error:|fatal error:|fatalError|Killed|terminated by signal|Undefined symbols|No space left)/ {
+                generic = NR ": " $0
+              }
+              END {
+                if (located) print "FIRST SOURCE-LOCATED DIAGNOSTIC " located
+                else if (generic) print "FIRST BUILD/INFRA DIAGNOSTIC " generic
+                else print "No compiler or infrastructure diagnostic recognized; inspect the streamed log."
+              }
+            ' "$1"
+          }
+
+          git checkout -q --detach "$red"
+          printf 'Test-only commit: %s\n' "$(git rev-parse HEAD)"
+          probe_rc=0
+          run_logged "$tmp/target.log" "${runenv[@]}" xcrun swift build "${args[@]}" --target Loom2DTests || probe_rc=$?
+          if (( probe_rc != 0 )); then
+            earliest_build_diagnostic "$tmp/target.log"
+            echo "LOOM_P2D_TARGET_BUILD_OR_INFRA_FAILED_BEFORE_XCTEST"
+            exit 1
+          fi
+          echo "LOOM_P2D_TARGET_COMPILED_ONLY_NO_XCTEST"
+
+          red_rc=0
+          run_logged "$tmp/before.log" "${runenv[@]}" xcrun swift test "${args[@]}" --filter 'GameCoreTests[./]testPlay(DoesNotRepeatFirstFrameEvent|StartsImplicitClipOnce)$' || red_rc=$?
+          if (( red_rc == 125 )); then
+            echo "LOOM_P2D_RED_LOG_INFRASTRUCTURE_FAILED"
+            exit 1
+          fi
+          if ! grep -E '^Test (Case|Suite) ' "$tmp/before.log" >/dev/null; then
+            earliest_build_diagnostic "$tmp/before.log"
+            echo "LOOM_P2D_RED_BUILD_OR_INFRA_FAILED_BEFORE_XCTEST"
+            exit 1
+          fi
+          if (( red_rc == 0 )); then
+            echo "LOOM_P2D_RED_DID_NOT_REPRODUCE"
+            exit 1
+          fi
+          for name in testPlayDoesNotRepeatFirstFrameEvent testPlayStartsImplicitClipOnce; do
+            if ! grep -E "Test Case .*${name}.*failed" "$tmp/before.log" || \
+               ! grep -E "GameCoreTests[.]swift:[0-9]+: error:.*${name}.*XCTAssertEqual failed" "$tmp/before.log"; then
+              echo "LOOM_P2D_RED_XCTEST_FAILURE_NOT_THE_EXPECTED_REGRESSION"
+              exit 1
+            fi
+          done
+          echo "LOOM_P2D_RED_NAMED_ASSERTIONS_CONFIRMED"
+
+          git checkout -q --detach "$green"
+          printf 'Corrected commit: %s\n' "$(git rev-parse HEAD)"
+          green_rc=0
+          run_logged "$tmp/after.log" "${runenv[@]}" xcrun swift test "${args[@]}" --filter 'GameCoreTests[./]test(PlayDoesNotRepeatFirstFrameEvent|PlayStartsImplicitClipOnce|SpriteClipsFollowControllerAndFireEvents|ExplicitClipAndSpriteEnd|ControllerClipFiresItsFirstFrameEventBeforeAdvancing)$' || green_rc=$?
+          if (( green_rc != 0 )); then
+            if ! grep -E '^Test (Case|Suite) ' "$tmp/after.log" >/dev/null; then
+              earliest_build_diagnostic "$tmp/after.log"
+              echo "LOOM_P2D_GREEN_BUILD_OR_INFRA_FAILED_BEFORE_XCTEST"
+            else
+              echo "LOOM_P2D_GREEN_XCTEST_OR_LOG_CAPTURE_FAILED"
+            fi
+            exit 1
+          fi
+          for name in testPlayDoesNotRepeatFirstFrameEvent testPlayStartsImplicitClipOnce testSpriteClipsFollowControllerAndFireEvents testExplicitClipAndSpriteEnd testControllerClipFiresItsFirstFrameEventBeforeAdvancing; do
+            grep -E "Test Case .*${name}.*passed" "$tmp/after.log"
+          done
+          grep -E 'Executed 5 tests?, with 0 failures' "$tmp/after.log"
+          echo "LOOM_P2D_DIAGNOSTIC_RUN_NATIVE_RED_GREEN_VERIFIED"
