@@ -1,0 +1,51 @@
+name: Loom SVG use viewport origin regression
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  svg-use-viewport-origin-red-green:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Witness the SVG transform regression and verify the SVG suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=05d306d33a05da4195d9e90c7d41cdc9b401616a
+          red=daab769426b011b0e918fadb9c70ae46e185d0f7
+          green=c0d019f38febbabb603a8bb6c0e0aaba4c53f406
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-svg-use-origin.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=3 --no-tags --no-recurse-submodules https://github.com/veniamin-tsaryuk-kowalt/Loom.git "$green"
+          cd "$src"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$green"
+          test "$(git rev-parse "$green^")" = "$red"
+          test "$(git rev-parse "$red^")" = "$base"
+          test "$(git diff --name-only "$base" "$red")" = 'Tests/LoomTests/SVGTests.swift'
+          test "$(git diff --name-only "$red" "$green")" = 'Sources/LoomCompiler/SVG.swift'
+          git diff --check "$base" "$green"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C" "LOOM_PORTABLE=1")
+          args=(--package-path "$src" --scratch-path "$tmp/build" --jobs 2)
+          "${runenv[@]}" swift --version
+          test_name='SVGTests[./]testUsePreservesReferencedSVGOrigin$'
+
+          git checkout -q --detach "$red"
+          printf 'Test-only commit: %s\n' "$(git rev-parse HEAD)"
+          rc=0
+          "${runenv[@]}" swift test "${args[@]}" --filter "$test_name" >"$tmp/before.log" 2>&1 || rc=$?
+          tail -n 120 "$tmp/before.log"
+          test "$rc" -ne 0
+          grep -E 'Test Case .*testUsePreservesReferencedSVGOrigin.*failed' "$tmp/before.log"
+          grep -E 'SVGTests[.]swift:59: error:.*testUsePreservesReferencedSVGOrigin.*XCTAssertEqual failed' "$tmp/before.log"
+
+          git checkout -q --detach "$green"
+          printf 'Corrected commit: %s\n' "$(git rev-parse HEAD)"
+          "${runenv[@]}" swift test "${args[@]}" --filter SVGTests 2>&1 | tee "$tmp/after.log"
+          grep -E 'Test Case .*testUsePreservesReferencedSVGOrigin.*passed' "$tmp/after.log"
+          grep -F "Test Suite 'SVGTests' passed" "$tmp/after.log"
+          grep -E 'Executed [1-9][0-9]* tests?, with 0 failures' "$tmp/after.log"
+          printf '%s\n' LOOM_SVG_USE_VIEWPORT_ORIGIN_RED_GREEN_VERIFIED
