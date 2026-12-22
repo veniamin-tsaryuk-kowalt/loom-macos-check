@@ -1,0 +1,152 @@
+name: Loom HSL contribution and Quickstart checks
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  hsl-full-portable:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Run all portable tests on the exact HSL branch commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=8b19f014791e552a65f995d67d24fd33921015cc
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=1 --no-tags --no-recurse-submodules https://github.com/veniamin-tsaryuk-kowalt/Loom.git "$pin"
+          test "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" = "$pin"
+          git -C "$src" -c credential.helper= checkout -q --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+          printf 'Loom commit: %s\n' "$pin"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C")
+          cd "$src"
+          export LOOM_PORTABLE=1
+          runenv+=("LOOM_PORTABLE=1")
+          swift --version
+          test -z "$(git status --porcelain --untracked-files=all)"
+          "${runenv[@]}" swift test --package-path "$src" --scratch-path "$tmp/portable-full" --jobs 2 2>&1 | tee "$tmp/portable.log"
+          grep -E 'Test Case .*testHSLHueAcceptsCSSAngleUnits.*passed' "$tmp/portable.log"
+          grep -F "Test Suite 'All tests' passed" "$tmp/portable.log"
+          printf '%s\n' LOOM_HSL_FULL_PORTABLE_VERIFIED
+  quickstart-native:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - name: Replay old and corrected help commands with native loomc
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=c72d861fb30fe6b394a22765201eb47a158afae3
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=1 --no-tags --no-recurse-submodules https://github.com/TelegramMessenger/Loom.git "$pin"
+          test "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" = "$pin"
+          git -C "$src" -c credential.helper= checkout -q --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+          printf 'Loom commit: %s\n' "$pin"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C")
+          cd "$src"
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          runenv+=("DEVELOPER_DIR=$DEVELOPER_DIR")
+          test "$(uname -m)" = x86_64
+          xcodebuild -version | grep -Fx 'Build version 17F113'
+          xcrun swift --version
+          cat > "$tmp/docs.patch" <<'PATCH_EOF'
+          --- a/Sources/LoomCompiler/Docs/start.md
+          +++ b/Sources/LoomCompiler/Docs/start.md
+          @@ -35,9 +35,9 @@
+           ```sh
+           loomc new screen screens/my.screen    # my.screen.loom, .test.loom and .mock.json in screens/
+           loomc check screens                   # compile and lint; 0 errors and 0 warnings is the goal
+          -loomc test my.screen.loom             # run the tests in my.screen.test.loom
+          -loomc shot my.screen.loom out.png     # render at 2x; --scenario name, --dark, or --all <dir>
+          -loomc tree my.screen.loom             # every element with its kind, id, frame and text
+          +loomc test screens/my.screen.loom             # run the tests in screens/my.screen.test.loom
+          +loomc shot screens/my.screen.loom out.png     # render at 2x; --scenario name, --dark, or --all <dir>
+          +loomc tree screens/my.screen.loom             # every element with its kind, id, frame and text
+           loomc docs Toggle                     # one entry: a view, a modifier or a function
+           loomc docs search scroll bottom       # lines that mention every word, in any order
+           ```
+          --- a/Sources/LoomCompiler/Docs/testing.md
+          +++ b/Sources/LoomCompiler/Docs/testing.md
+          @@ -22,7 +22,7 @@
+           `loomc new screen screens/my.screen` writes three files into `screens/`:
+           
+           - `my.screen.loom`: the screen.
+          -- `my.screen.test.loom`: its tests; `loomc test my.screen.loom` (or a folder) runs them, `--filter text` only those whose name contains the text.
+          +- `my.screen.test.loom`: its tests; `loomc test screens/my.screen.loom` (or a folder) runs them, `--filter text` only those whose name contains the text.
+           - `my.screen.mock.json` (or `my.screen.mock.loom`): its state, viewport and scenarios for tests and shots.
+           
+           For this screen:
+          @@ -136,7 +136,7 @@
+           
+           For `a && b` it reports the first false part, for `!x` the value of `x`. Reading a field of an element that does not exist fails with `no element has id …`. A failed `tap` says why: no such id, hidden, outside the viewport (with its frame), clipped, not tappable, or how many elements share the id; `element(id)` and commands use the first match that has a size.
+           
+          -`loomc tree my.screen.loom [--scenario name]` prints every element after the scenario's actions: kind, id, frame in viewport points and text, indented by depth, and `tappable` when a tap reaches it. `--json` prints records; the `loom_render` agent tool returns the same tree.
+          +`loomc tree screens/my.screen.loom [--scenario name]` prints every element after the scenario's actions: kind, id, frame in viewport points and text, indented by depth, and `tappable` when a tap reaches it. `--json` prints records; the `loom_render` agent tool returns the same tree.
+           
+           ```text
+           vstack #root (0, 0, 400×640)
+          @@ -201,7 +201,7 @@
+           
+           ## Screenshots
+           
+          -`loomc shot my.screen.loom [--scenario name] [--dark] [--rtl] out.png` renders at 2×; `--rtl` lays the scenario out right to left. `loomc shot my.screen.loom --all shots/ [--rtl]` renders the default and every scenario in the light and dark themes (a scenario that sets `theme` once) as `my.screen-<scenario>[-dark][-rtl].png`, so every picture comes from the same sources.
+          +`loomc shot screens/my.screen.loom [--scenario name] [--dark] [--rtl] out.png` renders at 2×; `--rtl` lays the scenario out right to left. `loomc shot screens/my.screen.loom --all shots/ [--rtl]` renders the default and every scenario in the light and dark themes (a scenario that sets `theme` once) as `my.screen-<scenario>[-dark][-rtl].png`, so every picture comes from the same sources.
+           
+           - Shots draw Loom's layers and the native controls in the order the app paints them: native views (text fields, search fields) above Loom's layers, except subtrees marked `.aboveNatives()`. A dialog over a text field needs `.aboveNatives()` in the app and in shots.
+           - A `TextField` shows its text or placeholder; a `SearchField` its icon and placeholder but not its typed text. Host images and media are not drawn; glass is drawn in software.
+          PATCH_EOF
+          git apply --check "$tmp/docs.patch"
+          git apply "$tmp/docs.patch"
+          git diff --check
+          args=(--package-path "$src" --scratch-path "$tmp/loomc-debug" -c debug)
+          "${runenv[@]}" xcrun swift build "${args[@]}" --jobs 2 --product loomc
+          bin="$("${runenv[@]}" xcrun swift build "${args[@]}" --show-bin-path)/loomc"
+          test -x "$bin"
+          mkdir "$tmp/before" "$tmp/after"
+          cd "$tmp/before"
+          "${runenv[@]}" "$bin" new screen screens/my.screen
+          expect_old_missing() {
+            local label="$1" rc=0 log
+            shift
+            log="$tmp/old-$label.log"
+            "${runenv[@]}" "$bin" "$@" >"$log" 2>&1 || rc=$?
+            printf 'old:%s exit=%s\n' "$label" "$rc"
+            cat "$log"
+            test "$rc" -eq 1
+            grep -Fx 'screen or path not found: my.screen.loom' "$log"
+          }
+          expect_old_missing test test my.screen.loom
+          expect_old_missing shot shot my.screen.loom out.png
+          expect_old_missing tree tree my.screen.loom
+          test ! -e out.png
+          cd "$tmp/after"
+          "${runenv[@]}" "$bin" docs start >"$tmp/help.log"
+          for target in test shot tree; do grep -F "loomc $target screens/my.screen.loom" "$tmp/help.log"; done
+          "${runenv[@]}" "$bin" docs testing Files >"$tmp/testing-files.log"
+          grep -F 'loomc test screens/my.screen.loom' "$tmp/testing-files.log"
+          "${runenv[@]}" "$bin" docs testing 'Reading failures and the element tree' >"$tmp/testing-tree.log"
+          grep -F 'loomc tree screens/my.screen.loom' "$tmp/testing-tree.log"
+          "${runenv[@]}" "$bin" docs testing Screenshots >"$tmp/testing-shot.log"
+          grep -F 'loomc shot screens/my.screen.loom' "$tmp/testing-shot.log"
+          "${runenv[@]}" "$bin" new screen screens/my.screen
+          for file in my.screen.loom my.screen.test.loom my.screen.mock.json; do test -s "screens/$file"; done
+          "${runenv[@]}" "$bin" check screens
+          "${runenv[@]}" "$bin" test screens/my.screen.loom | tee "$tmp/test.log"
+          grep -Ei '([1-9][0-9]* passed|passed[[:space:]]*:[[:space:]]*[1-9])' "$tmp/test.log"
+          "${runenv[@]}" "$bin" tree screens/my.screen.loom | tee "$tmp/tree.log"
+          grep -F Example "$tmp/tree.log"
+          "${runenv[@]}" "$bin" shot screens/my.screen.loom out.png
+          test -s out.png
+          sips -g format -g pixelWidth -g pixelHeight out.png; xxd -p -l 8 out.png | grep -Fx 89504e470d0a1a0a
+          printf '%s\n' LOOM_QUICKSTART_BEFORE_AFTER_VERIFIED
