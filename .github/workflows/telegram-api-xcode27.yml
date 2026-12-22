@@ -1,0 +1,53 @@
+name: TelegramApi integration on Xcode 27
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  telegram-api:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_ALLOW_PROTOCOL: https
+    steps:
+      - name: Fetch pinned public sources and run the upstream integration fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          test "$(uname -m)" = arm64
+          test -x "$DEVELOPER_DIR/usr/bin/xcodebuild"
+          xcodebuild -version | grep -Fx 'Build version 27A9275'
+          xcrun swift --version
+          root="$(mktemp -d "$RUNNER_TEMP/telegram-api.XXXXXX")"
+          export TMPDIR="$root/tmp"
+          mkdir "$TMPDIR" "$root/home"
+          parent=a34932e24f77df428cf2b3c33c21cb3a4586fef7
+          ios=99f0824af4da32e73a74baf66a0f438e5d11f9a0
+          sparse() {
+            local dir="$1" url="$2" sha="$3"
+            shift 3
+            git init -q --template= "$dir"
+            git -C "$dir" config core.hooksPath /dev/null
+            git -C "$dir" remote add origin "$url"
+            git -C "$dir" -c credential.helper= fetch --depth=1 --no-tags --no-recurse-submodules --filter=blob:none origin "$sha"
+            test "$(git -C "$dir" rev-parse 'FETCH_HEAD^{commit}')" = "$sha"
+            git -C "$dir" sparse-checkout set --no-cone "$@"
+            git -C "$dir" -c credential.helper= checkout -q --detach FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+          }
+          src="$root/src"
+          sparse "$src" https://github.com/TelegramMessenger/telegram-macos.git "$parent" \
+            /scripts/prepare-telegram-api.py /tools/tests/telegram-api-generation/xcode.py \
+            /Telegram.xcodeproj/project.pbxproj /Telegram.xcodeproj/xcshareddata/xcschemes/Telegram.xcscheme
+          test "$(git -C "$src" rev-parse HEAD:submodules/telegram-ios)" = "$ios"
+          sparse "$src/submodules/telegram-ios" https://github.com/TelegramMessenger/Telegram-iOS.git "$ios" \
+            /build-system/SwiftTL/ /submodules/TelegramApi/
+          printf 'Telegram macOS SHA: %s\nTelegram-iOS SHA: %s\n' "$parent" "$ios"
+          df -Pk "$RUNNER_TEMP"
+          cd "$src"
+          env -i HOME="$root/home" TMPDIR="$TMPDIR" PATH="$PATH" DEVELOPER_DIR="$DEVELOPER_DIR" \
+            python3 -I -B tools/tests/telegram-api-generation/xcode.py
