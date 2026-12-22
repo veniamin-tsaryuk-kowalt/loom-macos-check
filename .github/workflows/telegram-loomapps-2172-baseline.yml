@@ -1,0 +1,99 @@
+name: Telegram LoomApps public native baseline for task 2172
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  loomapps-public-baseline:
+    runs-on: xcode-27
+    timeout-minutes: 55
+    steps:
+      - name: Build and verify the unmodified public LoomApps helper on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_sha=e5278bdc7a7369f095c59f5779cb71e1c1ca4d36
+          loom_sha=628e35038ac89f21634fdb84883bb9fb4321e9b9
+          tmp="$(mktemp -d "$RUNNER_TEMP/telegram-loomapps-2172.XXXXXX")"
+          tmp="$(cd "$tmp" && pwd -P)"
+          src="$tmp/src"
+          mkdir "$tmp/home" "$tmp/tmp"
+          developer_dir=/Applications/Xcode_27.app/Contents/Developer
+          clean=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C" "DEVELOPER_DIR=$developer_dir")
+          git_cmd=("${clean[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https git -c credential.helper= -c http.extraHeader=)
+          swift_cmd=("${clean[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL= xcrun swift)
+          test "$(uname -m)" = arm64
+          test -x "$developer_dir/usr/bin/xcodebuild"
+          test -x /usr/bin/python3
+          sw_vers
+          case "$(sw_vers -productVersion)" in 27.*) ;; *) echo "Expected macOS 27" >&2; exit 1 ;; esac
+          "${clean[@]}" xcodebuild -version | grep -Fx "Build version 27A266a"
+          "${swift_cmd[@]}" --version
+          df -h "$RUNNER_TEMP"
+          checkout_public() {
+            local dir="$1" url="$2" sha="$3"
+            shift 3
+            "${git_cmd[@]}" init -q --template= "$dir"
+            "${git_cmd[@]}" -C "$dir" config core.hooksPath /dev/null
+            "${git_cmd[@]}" -C "$dir" remote add origin "$url"
+            if (( $# )); then
+              "${git_cmd[@]}" -C "$dir" config remote.origin.promisor true
+              "${git_cmd[@]}" -C "$dir" config remote.origin.partialclonefilter blob:none
+              "${git_cmd[@]}" -C "$dir" fetch --depth=1 --no-tags --no-recurse-submodules --filter=blob:none origin "$sha"
+              "${git_cmd[@]}" -C "$dir" sparse-checkout set --no-cone "$@"
+            else
+              "${git_cmd[@]}" -C "$dir" fetch --depth=1 --no-tags --no-recurse-submodules origin "$sha"
+            fi
+            test "$("${git_cmd[@]}" -C "$dir" rev-parse "FETCH_HEAD^{commit}")" = "$sha"
+            "${git_cmd[@]}" -C "$dir" checkout -q --detach FETCH_HEAD
+            test "$("${git_cmd[@]}" -C "$dir" rev-parse HEAD)" = "$sha"
+          }
+          checkout_public "$src" https://github.com/TelegramMessenger/telegram-macos.git "$app_sha" \
+            /packages/LoomApps/ /packages/LoomCompilerXPC/ /packages/LoomStore/ \
+            /packages/LoomTelegram/ /packages/LoomTelegramAPI/ /packages/PlatformMac/ \
+            /packages/PlatformIsolation/ /packages/PlatformServices/ /packages/BoundedInflate/ /packages/Strings/ \
+            /tools/loom-bindings /tools/loom_app_data.py /tools/l10n_generate.py
+          test "$("${git_cmd[@]}" -C "$src" rev-parse HEAD:packages/Loom)" = "$loom_sha"
+          test "$("${git_cmd[@]}" -C "$src" rev-parse HEAD:packages/LoomApps/Package.swift)" = b88bbfdfc6e4f4ff71ffa25e7d925886d7322f19
+          test "$("${git_cmd[@]}" -C "$src" rev-parse HEAD:packages/LoomApps/Sources/LoomAppsHost/LoomAppHost.swift)" = ea39fc8222f1e7e7c5a01db5d2a8eed57f5ee6d7
+          test "$("${git_cmd[@]}" -C "$src" rev-parse HEAD:packages/LoomApps/Tests/LoomAppsTests/LoomAppsSmokeTests.swift)" = 22cb39d9ce262d281dec79212e7c2b9c60574370
+          test "$("${git_cmd[@]}" -C "$src" rev-parse HEAD:packages/LoomTelegramAPI/Plugins/AppDataPlugin/plugin.swift)" = 49923e67facb8d2552d0908a34e32063d2c1e31f
+          test ! -e "$src/submodules/telegram-ios"
+          test ! -e "$src/submodules/nova"
+          test ! -e "$src/tools/agent-harness"
+          test -f "$src/tools/loom-bindings"
+          test -f "$src/tools/loom_app_data.py"
+          test -f "$src/tools/l10n_generate.py"
+          checkout_public "$src/packages/Loom" https://github.com/TelegramMessenger/Loom.git "$loom_sha"
+          test "$("${git_cmd[@]}" -C "$src/packages/Loom" rev-parse HEAD:Package.swift)" = 3ca7d684e1255c557891a975706586b4ef2699ae
+          test -z "$("${git_cmd[@]}" -C "$src" status --porcelain --untracked-files=all)"
+          printf "Telegram macOS pin: %s\nLoom gitlink pin: %s\n" "$app_sha" "$loom_sha"
+          printf "%s\n" TELEGRAM_LOOMAPPS_2172_PUBLIC_GRAPH_PINNED
+          args=(--package-path "$src/packages/LoomApps" --scratch-path "$tmp/build" --configuration debug --jobs 3)
+          "${swift_cmd[@]}" build "${args[@]}" --product loom-app-host 2>&1 | tee "$tmp/build.log"
+          bin="$("${swift_cmd[@]}" build "${args[@]}" --show-bin-path)"
+          case "$bin" in "$tmp"/build/*) ;; *) printf "Unexpected build directory: %s\n" "$bin" >&2; exit 1 ;; esac
+          helper="$bin/loom-app-host"
+          test -x "$helper"
+          file "$helper" | grep -E "Mach-O.*arm64"
+          printf "%s\n" TELEGRAM_LOOMAPPS_2172_HELPER_BUILT
+          "${swift_cmd[@]}" test "${args[@]}" --filter LoomAppsSmokeTests 2>&1 | tee "$tmp/smoke.log"
+          assert_smoke() {
+            local log="$1" name
+            for name in testDemoAppReadsTheChatListThroughTelegramAndOpensAChat testDeveloperToolsCreateRunEditInspectAndStopAnApp testWritesWaitForTelegramsConfirmation testRunningAChangedAppAsksAgainAndRestartsIt testDeniedConsentStartsNothing testUngrantedReadsGetNothingAndACrashedAppLeavesTelegramRunning; do
+              grep -E "Test Case .*LoomAppsSmokeTests.*${name}.*passed" "$log"
+            done
+            grep -F "Test Suite 'LoomAppsSmokeTests' passed" "$log"
+            if grep -Ei "Test Case .* skipped|[1-9][0-9]* tests? skipped|[1-9][0-9]* skipped" "$log"; then
+              echo "Unexpected skipped tests; the native baseline is not verified." >&2
+              return 1
+            fi
+          }
+          assert_smoke "$tmp/smoke.log"
+          grep -E "Executed 6 tests?, with 0 failures" "$tmp/smoke.log"
+          printf "%s\n" TELEGRAM_LOOMAPPS_2172_SMOKE_6_OF_6_NO_SKIPS
+          "${swift_cmd[@]}" test "${args[@]}" --skip-build 2>&1 | tee "$tmp/full.log"
+          assert_smoke "$tmp/full.log"
+          grep -E "Test Case .*testEditMenuSendsTextEditingShortcutsToTheResponderChain.*passed" "$tmp/full.log"
+          grep -E "Executed 38 tests?, with 0 failures" "$tmp/full.log"
+          test -z "$("${git_cmd[@]}" -C "$src" status --porcelain --untracked-files=all)"
+          printf "%s\n" TELEGRAM_LOOMAPPS_2172_PUBLIC_MAC_BASELINE_VERIFIED
