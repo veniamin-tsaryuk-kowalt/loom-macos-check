@@ -1,0 +1,134 @@
+name: Loom rich Markdown link label validation
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  rich-label-red-green:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Check ASCII punctuation escapes in rich Markdown links
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=12cfe3d06d26e2b1891f6d69732b45c0b36d37b4
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=1 --no-tags --no-recurse-submodules https://github.com/TelegramMessenger/Loom.git "$pin"
+          test "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" = "$pin"
+          git -C "$src" -c credential.helper= checkout -q --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+          printf 'Loom commit: %s\n' "$pin"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C")
+          cd "$src"
+          export LOOM_PORTABLE=1
+          runenv+=("LOOM_PORTABLE=1")
+          swift --version
+          cat > "$tmp/test.patch" <<'PATCH_EOF'
+          --- a/Tests/LoomTests/MarkdownLabelTests.swift
+          +++ b/Tests/LoomTests/MarkdownLabelTests.swift
+          @@ -30,7 +30,29 @@
+                   XCTAssertEqual(parsed.links.map(\.target), [#"file:\server\share)x"#])
+               }
+           
+          -    func testEscapedOpeningBracketsDoNotStartLinks() {
+          +    func testRichLinkLabelsEscapeASCIIPunctuationWithoutChangingCode() {
+          +        let source = #"📦 [release\! 1\.0](u)"#
+          +        let basic = LoomMarkdown.parse(source)
+          +        let rich = LoomRichMarkdown.parse(source)
+          +        XCTAssertEqual(basic.string, "📦 release! 1.0")
+          +        XCTAssertEqual(rich.string, basic.string)
+          +        XCTAssertEqual(rich.links.map(\.range), [NSRange(location: 3, length: 12)])
+          +        XCTAssertEqual(rich.links.map(\.target), ["u"])
+          +
+          +        let path = LoomRichMarkdown.parse(#"[C:\Users\me](file)"#)
+          +        XCTAssertEqual(path.string, #"C:\Users\me"#)
+          +        XCTAssertEqual(path.links.map(\.range), [NSRange(location: 0, length: 11)])
+          +
+          +        let code = LoomRichMarkdown.parse(#"[`\!` \*literal\*](u)"#)
+          +        XCTAssertEqual(code.string, #"\! *literal*"#)
+          +        XCTAssertEqual(code.runs.filter(\.code).map(\.range), [NSRange(location: 0, length: 2)])
+          +        XCTAssertTrue(code.runs.allSatisfy { !$0.italic && $0.weight == nil })
+          +        XCTAssertEqual(code.links.map(\.range), [NSRange(location: 0, length: 12)])
+          +
+          +        XCTAssertEqual(LoomRichMarkdown.parse(#"Plain\!"#).string, #"Plain\!"#)
+          +    }
+          +
+          +    func testEscapedOpeningBracketsDoNotStartLinks() {
+                   for source in [#"\[x](y)"#, #"a\[x](y)"#] {
+                       let escaped = LoomMarkdown.parse(source)
+                       XCTAssertEqual(escaped.string, source)
+          PATCH_EOF
+          cat > "$tmp/fix.patch" <<'PATCH_EOF'
+          --- a/Sources/LoomCore/Spans.swift
+          +++ b/Sources/LoomCore/Spans.swift
+          @@ -709,7 +709,11 @@
+           
+               public static let codeFill = ColorRef.alpha(.token("secondary"), 0.12)
+           
+          -    public static func parse(_ text: String) -> LoomRichText {
+          +    public static func parse(_ text: String) -> LoomRichText {
+          +        parse(text, inLinkLabel: false)
+          +    }
+          +
+          +    private static func parse(_ text: String, inLinkLabel: Bool) -> LoomRichText {
+                   let star = UInt16(42), tilde = UInt16(126), tick = UInt16(96), open = UInt16(91), backslash = UInt16(92), pipe = UInt16(124)
+                   let hasMarker = text.utf8.contains { byte in
+                       switch UInt16(byte) {
+          @@ -754,7 +758,16 @@
+                   }
+                   func pair(_ c: UInt16, at i: Int) -> Bool { i + 1 < s.count && s[i] == c && s[i + 1] == c }
+                   func isSpace(at i: Int) -> Bool { i < 0 || i >= s.count || Unicode.Scalar(s[i])?.properties.isWhitespace == true }
+          -        func codeEnd(at i: Int) -> Int? { followingTicks[i].flatMap { $0 > i + 1 ? $0 : nil } }
+          +        func isEscapable(_ unit: UInt16) -> Bool {
+          +            if inLinkLabel {
+          +                switch unit {
+          +                case 33...47, 58...64, 91...96, 123...126: return true
+          +                default: return false
+          +                }
+          +            }
+          +            return [star, tilde, tick, open, UInt16(93), backslash, UInt16(95), pipe].contains(unit)
+          +        }
+          +        func codeEnd(at i: Int) -> Int? { followingTicks[i].flatMap { $0 > i + 1 ? $0 : nil } }
+                   func find(_ marker: [UInt16], from: Int, closing: Bool = false) -> Int? {
+                       var j = from
+                       while searchBudget > 0, j <= s.count - marker.count {
+          @@ -779,7 +792,7 @@
+                   var i = 0
+                   while i < s.count {
+                       let c = s[i]
+          -            if c == backslash, i + 1 < s.count, [star, tilde, tick, open, UInt16(93), backslash, UInt16(95), pipe].contains(s[i + 1]) {
+          +            if c == backslash, i + 1 < s.count, isEscapable(s[i + 1]) {
+                           emit(s[(i + 1)...(i + 1)], style())
+                           i += 2
+                           continue
+          @@ -815,7 +828,7 @@
+                       }
+                       if let link = links[i] {
+                           let target = LoomMarkdown.unescape(String(decoding: s[(link.close + 2)..<link.end], as: UTF16.self))
+          -                let label = parse(String(decoding: s[(i + 1)..<link.close], as: UTF16.self))
+          +                let label = parse(String(decoding: s[(i + 1)..<link.close], as: UTF16.self), inLinkLabel: true)
+                           let units = Array(label.string.utf16)
+                           for inner in label.runs {
+                               var r = inner
+          PATCH_EOF
+          git apply --check "$tmp/test.patch"
+          git apply "$tmp/test.patch"
+          args=(--package-path "$src" --scratch-path "$tmp/portable-markdown" --jobs 2)
+          red=0
+          "${runenv[@]}" swift test "${args[@]}" --filter MarkdownLabelTests.testRichLinkLabelsEscapeASCIIPunctuationWithoutChangingCode >"$tmp/before.log" 2>&1 || red=$?
+          tail -n 100 "$tmp/before.log"
+          test "$red" -ne 0
+          grep -E 'Test Case .*testRichLinkLabelsEscapeASCIIPunctuationWithoutChangingCode.*failed' "$tmp/before.log"
+          grep -E 'MarkdownLabelTests[.]swift:[0-9]+: error:.*testRichLinkLabelsEscapeASCIIPunctuationWithoutChangingCode.*XCTAssertEqual failed' "$tmp/before.log"
+          git apply --check "$tmp/fix.patch"
+          git apply "$tmp/fix.patch"
+          git diff --check
+          "${runenv[@]}" swift test "${args[@]}" --filter MarkdownLabelTests 2>&1 | tee "$tmp/after.log"
+          grep -E 'Test Case .*testRichLinkLabelsEscapeASCIIPunctuationWithoutChangingCode.*passed' "$tmp/after.log"
+          grep -F "Test Suite 'MarkdownLabelTests' passed" "$tmp/after.log"
+          printf '%s\n' LOOM_RICH_LABEL_RED_GREEN_VERIFIED
