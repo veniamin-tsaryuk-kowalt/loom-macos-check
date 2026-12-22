@@ -1,0 +1,102 @@
+name: Loom SVG HSL angle verification
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  hsl-angle-red-green:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Check HSL angle units before and after the patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=5a3e7a5165a6d2fb5d03de84bcbdd32a6081a1b5
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=1 --no-tags --no-recurse-submodules https://github.com/TelegramMessenger/Loom.git "$pin"
+          test "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" = "$pin"
+          git -C "$src" -c credential.helper= checkout -q --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+          printf 'Loom commit: %s\n' "$pin"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C")
+          cd "$src"
+          export LOOM_PORTABLE=1
+          runenv+=("LOOM_PORTABLE=1")
+          swift --version
+          cat > "$tmp/test.patch" <<'PATCH_EOF'
+          --- a/Tests/LoomTests/SVGTests.swift
+          +++ b/Tests/LoomTests/SVGTests.swift
+          @@ -509,7 +509,24 @@
+                   XCTAssertEqual(styled.nodes.map(\.fill), [.color(0xff00_8080)])
+               }
+           
+          -    func testColorLengthAspectTransformAndShapeEdgeCases() throws {
+          +    func testHSLHueAcceptsCSSAngleUnits() throws {
+          +        for hue in ["180", "180deg", "200grad", "3.141592653589793rad", "0.5turn", "-.5TURN", "1.5turn"] {
+          +            XCTAssertEqual(SVGBuilder.color("hsl(\(hue) 100% 50%)", current: nil), 0x00ff_ffff, hue)
+          +        }
+          +        for hue in ["400grad", "6.283185307179586rad", "1turn", "-0deg"] {
+          +            XCTAssertEqual(SVGBuilder.color("hsl(\(hue) 100% 50%)", current: nil), 0xff00_00ff, hue)
+          +        }
+          +        XCTAssertEqual(SVGBuilder.color("hsla(.5turn 100% 50% / 50%)", current: nil), 0x00ff_ff80)
+          +        for hue in ["deg180", "180degdeg", "10foo", "nan", "inf", "1e309turn"] {
+          +            XCTAssertNil(SVGBuilder.color("hsl(\(hue) 100% 50%)", current: nil), hue)
+          +        }
+          +
+          +        let (content, warnings) = try vector("<svg width='10' height='10'><rect width='10' height='10' fill='hsl(0.5turn 100% 50%)'/></svg>")
+          +        XCTAssertEqual(warnings, [])
+          +        XCTAssertEqual(content.nodes.map(\.fill), [.color(0x00ff_ffff)])
+          +    }
+          +
+          +    func testColorLengthAspectTransformAndShapeEdgeCases() throws {
+                   XCTAssertEqual(SVGBuilder.color(" #f0a ", current: nil), 0xff00_aaff)
+                   XCTAssertEqual(SVGBuilder.color("#1234", current: nil), 0x1122_3344)
+                   XCTAssertEqual(SVGBuilder.color("#1a2B3c", current: nil), 0x1a2b_3cff)
+          PATCH_EOF
+          cat > "$tmp/fix.patch" <<'PATCH_EOF'
+          --- a/Sources/LoomCompiler/SVG.swift
+          +++ b/Sources/LoomCompiler/SVG.swift
+          @@ -644,7 +644,15 @@
+                           guard let r = channel(parts[0], 255), let g = channel(parts[1], 255), let b = channel(parts[2], 255) else { return nil }
+                           return rgba(r, g, b, max(0, min(1, alpha)))
+                       case "hsl", "hsla":
+          -                guard let h = Double(parts[0].replacingOccurrences(of: "deg", with: "")), let s = channel(parts[1], 1), let l = channel(parts[2], 1) else { return nil }
+          +                func degrees(_ token: String) -> Double? {
+          +                    for (unit, period) in [("grad", 400.0), ("rad", 2 * Double.pi), ("turn", 1.0)] where token.hasSuffix(unit) {
+          +                        guard let value = Double(token.dropLast(unit.count)), value.isFinite else { return nil }
+          +                        return value.truncatingRemainder(dividingBy: period) / period * 360
+          +                    }
+          +                    guard let value = Double(token.hasSuffix("deg") ? token.dropLast(3) : token[...]), value.isFinite else { return nil }
+          +                    return value
+          +                }
+          +                guard let h = degrees(parts[0]), let s = channel(parts[1], 1), let l = channel(parts[2], 1) else { return nil }
+                           let (r, g, b) = hsl(h, s, l)
+                           return rgba(r * 255, g * 255, b * 255, max(0, min(1, alpha)))
+                       default: return nil
+          PATCH_EOF
+          git apply --check "$tmp/test.patch"
+          git apply "$tmp/test.patch"
+          args=(--package-path "$src" --scratch-path "$tmp/portable-hsl" --jobs 2)
+          red=0
+          "${runenv[@]}" swift test "${args[@]}" --filter SVGTests.testHSLHueAcceptsCSSAngleUnits >"$tmp/before.log" 2>&1 || red=$?
+          tail -n 100 "$tmp/before.log"
+          test "$red" -ne 0
+          grep -E 'Test Case .*testHSLHueAcceptsCSSAngleUnits.*failed' "$tmp/before.log"
+          for sample in 200grad 3.141592653589793rad 0.5turn; do
+            grep -E 'SVGTests[.]swift:[0-9]+: error:.*testHSLHueAcceptsCSSAngleUnits.*XCTAssertEqual failed' "$tmp/before.log" | grep -F -- " - $sample"
+          done
+          test "$(git diff --name-only)" = Tests/LoomTests/SVGTests.swift
+          git apply --check "$tmp/fix.patch"
+          git apply "$tmp/fix.patch"
+          git diff --check
+          test "$(git diff --name-only | wc -l | tr -d '[:space:]')" = 2
+          "${runenv[@]}" swift test "${args[@]}" --filter SVGTests 2>&1 | tee "$tmp/after.log"
+          grep -E 'Test Case .*testHSLHueAcceptsCSSAngleUnits.*passed' "$tmp/after.log"
+          grep -F "Test Suite 'SVGTests' passed" "$tmp/after.log"
+          grep -E 'Executed 29 tests?, with 0 failures' "$tmp/after.log"
+          printf '%s\n' LOOM_HSL_ANGLE_RED_GREEN_VERIFIED
