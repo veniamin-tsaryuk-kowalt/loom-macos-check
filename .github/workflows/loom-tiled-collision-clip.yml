@@ -1,0 +1,119 @@
+name: Loom Tiled collision boundary verification
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  tiled-clip-red-green:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Check inferred Tiled colliders before and after clipping
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=72c14a5897251f448372ae3b55e3c9f2df949a49
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=1 --no-tags --no-recurse-submodules https://github.com/TelegramMessenger/Loom.git "$pin"
+          test "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" = "$pin"
+          git -C "$src" -c credential.helper= checkout -q --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+          printf 'Loom commit: %s\n' "$pin"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C")
+          cd "$src"
+          export LOOM_PORTABLE=1
+          runenv+=("LOOM_PORTABLE=1")
+          swift --version
+          cat > "$tmp/test.patch" <<'PATCH_EOF'
+          --- a/Tests/LoomTests/CompilerDocAndSyntaxTests.swift
+          +++ b/Tests/LoomTests/CompilerDocAndSyntaxTests.swift
+          @@ -25,7 +25,34 @@
+                   }
+               }
+           
+          -    func testIntegerValuesAndLocationsAcrossLexerStorageModes() throws {
+          +    func testTiledConvexCollidersClipToTheirTile() throws {
+          +        let source = #"""
+          +        tilemap level(tiled: """
+          +        {"width":4,"height":1,"tilewidth":16,"tileheight":16,
+          +         "tilesets":[{"firstgid":1,"image":"tiles.png","imagewidth":64,"imageheight":16,"columns":4,"tilecount":4,"tiles":[
+          +           {"id":0,"objectgroup":{"objects":[{"polygon":[{"x":-8,"y":0},{"x":8,"y":0},{"x":8,"y":16}]}]}},
+          +           {"id":1,"properties":[{"name":"preserveConcavity","type":"bool","value":false}],"objectgroup":{"objects":[{"polygon":[{"x":-8,"y":4},{"x":4,"y":-8},{"x":-8,"y":-8}]}]}},
+          +           {"id":2,"objectgroup":{"objects":[{"polygon":[{"x":-8,"y":0},{"x":0,"y":0},{"x":0,"y":8}]}]}},
+          +           {"id":3,"objectgroup":{"objects":[{"polygon":[{"x":-8,"y":-8},{"x":24,"y":-8},{"x":24,"y":24},{"x":-8,"y":24}]}]}}
+          +         ]}],
+          +         "layers":[{"type":"tilelayer","data":[1,2,3,4]}]}
+          +        """)
+          +        Tilemap("level")
+          +        """#
+          +        let document = try LoomCompiler.compile(source)
+          +        let prop = try XCTUnwrap(document.nodes.flatMap(\.props).first { $0.key == .game })
+          +        guard case let .constant(.record(game)) = prop.value else { return XCTFail("expected tilemap") }
+          +        let map = try XCTUnwrap(LoomGameValues.tilemap(game["map"])).map
+          +        let clipped = try XCTUnwrap(map.info(for: 1)?.shapes.first)
+          +        XCTAssertEqual(clipped.points, [SIMD2(0, 0), SIMD2(0.5, 0), SIMD2(0.5, 1), SIMD2(0, 0.5)])
+          +        XCTAssertEqual(map.collision(1, 0), .none)
+          +        XCTAssertEqual(map.collision(2, 0), .none)
+          +        let enclosure = try XCTUnwrap(map.info(for: 4)?.shapes.first)
+          +        XCTAssertEqual(enclosure.points, [SIMD2(0, 0), SIMD2(1, 0), SIMD2(1, 1), SIMD2(0, 1)])
+          +        XCTAssertEqual(map.colliders().polygons.count, 2)
+          +    }
+          +
+          +    func testIntegerValuesAndLocationsAcrossLexerStorageModes() throws {
+                   let input = "0, 007, 999999999999999, 1000000000000000, 9007199254740993, 1_024, 12.5, 05%, 7%3"
+                   let values: [Value] = [
+                       .int(0), .int(7), .int(999999999999999), .int(1000000000000000),
+          PATCH_EOF
+          cat > "$tmp/fix.patch" <<'PATCH_EOF'
+          --- a/Sources/LoomTiledImport/Tiled.swift
+          +++ b/Sources/LoomTiledImport/Tiled.swift
+          @@ -281,8 +281,15 @@
+                       (origin + SIMD2(c * p.x - s * p.y, s * p.x + c * p.y)) * scale
+                   }
+                   if preserveConcavity { return try TiledCollision.polygons(points, transform: transform) }
+          -        let clamped = points.map { simd_clamp(SIMD2<Float>(transform($0)), .zero, SIMD2(repeating: 1)) }
+          -        let hull = convexHull(clamped, maxVertices: LoomTiled.maxShapeVertices)
+          +        let transformed = points.map { SIMD2<Float>(transform($0)) }
+          +        let candidates: [SIMD2<Float>]
+          +        if transformed.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) {
+          +            candidates = transformed
+          +        } else {
+          +            let outer = convexHull(transformed, maxVertices: transformed.count)
+          +            candidates = TiledCollision.clip(outer.map { SIMD2<Double>($0) }).map { SIMD2<Float>($0) }
+          +        }
+          +        let hull = convexHull(candidates, maxVertices: LoomTiled.maxShapeVertices)
+                   return hull.count >= 3 ? [LoomTilePolygon(hull)] : []
+               }
+           
+          --- a/Sources/LoomTiledImport/TiledCollision.swift
+          +++ b/Sources/LoomTiledImport/TiledCollision.swift
+          @@ -112,7 +112,7 @@
+                   return nil
+               }
+           
+          -    private static func clip(_ points: [Point]) -> [Point] {
+          +    static func clip(_ points: [Point]) -> [Point] {
+                   var result = points
+                   for axis in 0...1 {
+                       for boundary in [0.0, 1.0] {
+          PATCH_EOF
+          git apply --check "$tmp/test.patch"
+          git apply "$tmp/test.patch"
+          args=(--package-path "$src" --scratch-path "$tmp/portable-tiled" --jobs 2)
+          red=0
+          "${runenv[@]}" swift test "${args[@]}" --filter CompilerDocAndSyntaxTests.testTiledConvexCollidersClipToTheirTile >"$tmp/before.log" 2>&1 || red=$?
+          tail -n 100 "$tmp/before.log"
+          test "$red" -ne 0
+          grep -E 'Test Case .*testTiledConvexCollidersClipToTheirTile.*failed' "$tmp/before.log"
+          grep -E 'CompilerDocAndSyntaxTests[.]swift:[0-9]+: error:.*testTiledConvexCollidersClipToTheirTile.*XCTAssertEqual failed' "$tmp/before.log"
+          git apply --check "$tmp/fix.patch"
+          git apply "$tmp/fix.patch"
+          git diff --check
+          "${runenv[@]}" swift test "${args[@]}" --filter CompilerDocAndSyntaxTests 2>&1 | tee "$tmp/after.log"
+          grep -E 'Test Case .*testTiledConvexCollidersClipToTheirTile.*passed' "$tmp/after.log"
+          grep -F "Test Suite 'CompilerDocAndSyntaxTests' passed" "$tmp/after.log"
+          printf '%s\n' LOOM_TILED_CLIP_RED_GREEN_VERIFIED
