@@ -17,7 +17,7 @@ jobs:
           - label: ChatHistoryPosition macOS
             runner: macos-26
             package: ChatHistoryPosition
-          - label: ChatHistoryPosition Ubuntu
+          - label: ChatHistoryPosition Ubuntu build (no XCTest)
             runner: ubuntu-26.04
             package: ChatHistoryPosition
     env:
@@ -76,8 +76,12 @@ jobs:
             grep -E 'Executed 7 tests?, with 0 failures' "$root/test.log"
           else
             "${runner_env[@]}" "${swift_cmd[@]}" build "${opts[@]}"
+            if [ "$(uname -s)" != Darwin ]; then
+              printf '%s\n' 'PORTABLE_LINUX_BUILD_VERIFIED; XCTest not run: pinned UnitsTests imports QuartzCore.'
+              exit 0
+            fi
             "${runner_env[@]}" "${swift_cmd[@]}" test "${opts[@]}" 2>&1 | tee "$root/test.log"
-            for suite in ChatHistoryChangesTests ChatHistoryPositionTests; do
+            for suite in ClassifierScenarioTests MotionPlanScenarioTests ChangeLocationTests KeepPositionTests PositionRegressionTests UnitsTests; do
               grep -F "Test Suite '$suite' passed" "$root/test.log"
               awk -v suite="$suite" '
                 index($0, "Test Suite " sprintf("%c", 39) suite sprintf("%c", 39) " started") { in_suite=1 }
