@@ -1,0 +1,49 @@
+name: Loom rich link code bracket regression
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  markdown-code-links-red-green:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Witness the regression and verify the corrected suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=a823df16534438a87aa1c1ad14705ebac602071d
+          red=4bde2b5ef8e705e9ad5c914fedcf6f1ad39844c7
+          green=20484d36ff4f9a38db7673862eada7fc717ad2b5
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-verify.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --no-tags --no-recurse-submodules https://github.com/veniamin-tsaryuk-kowalt/Loom.git "$green"
+          cd "$src"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$green"
+          test "$(git rev-parse "$green^")" = "$red"
+          git merge-base --is-ancestor "$base" "$red"
+          test "$(git diff --name-only "$base" "$red")" = 'Tests/LoomTests/MarkdownLabelTests.swift'
+          test "$(git diff --name-only "$red" "$green")" = "$(printf '%s\n' 'Sources/LoomCore/Markdown.swift' 'Sources/LoomCore/Spans.swift')"
+          git diff --check "$base" "$green"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C" "LOOM_PORTABLE=1")
+          args=(--package-path "$src" --scratch-path "$tmp/build" --jobs 2)
+          "${runenv[@]}" swift --version
+          test_name=MarkdownLabelTests.testRichCodeBracketsDoNotChangeLinkLabelDepth
+          git checkout -q --detach "$red"
+          printf 'Test-only commit: %s\n' "$(git rev-parse HEAD)"
+          rc=0
+          "${runenv[@]}" swift test "${args[@]}" --filter "$test_name" >"$tmp/before.log" 2>&1 || rc=$?
+          tail -n 100 "$tmp/before.log"
+          test "$rc" -ne 0
+          grep -E 'Test Case .*testRichCodeBracketsDoNotChangeLinkLabelDepth.*failed' "$tmp/before.log"
+          grep -E 'MarkdownLabelTests[.]swift:[0-9]+: error:.*testRichCodeBracketsDoNotChangeLinkLabelDepth.*XCTAssertEqual failed' "$tmp/before.log"
+          git checkout -q --detach "$green"
+          printf 'Corrected commit: %s\n' "$(git rev-parse HEAD)"
+          "${runenv[@]}" swift test "${args[@]}" --filter 'MarkdownLabelTests' 2>&1 | tee "$tmp/after.log"
+          grep -E 'Test Case .*testRichCodeBracketsDoNotChangeLinkLabelDepth.*passed' "$tmp/after.log"
+          grep -E 'Test Case .*testRichLinkScanRespectsEscapedAndUnmatchedBackticks.*passed' "$tmp/after.log"
+          grep -F "Test Suite 'MarkdownLabelTests' passed" "$tmp/after.log"
+          printf '%s\n' 'LOOM_RICH_CODE_LINKS_RED_GREEN_VERIFIED'
