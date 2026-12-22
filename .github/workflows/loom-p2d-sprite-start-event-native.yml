@@ -1,0 +1,59 @@
+name: Loom p2d sprite start event native gate
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  sprite-start-event-native:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - name: Compare original and corrected native p2d playback
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=7f4beb3fb3f03eba0b38fe3131d116cf85a8be27
+          red=caf6aba8e676e2d4709eae74b5bd9dfbd7cf756b
+          green=bbb90b200fd80e8633935aa8ed50cb160d9dc031
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-p2d.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=3 --no-tags --no-recurse-submodules https://github.com/veniamin-tsaryuk-kowalt/Loom.git "$green"
+          cd "$src"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$green"
+          test "$(git rev-parse "$green^")" = "$red"
+          test "$(git rev-parse "$red^")" = "$base"
+          test "$(git diff --name-only "$base" "$red")" = 'Tests/Loom2DTests/GameCoreTests.swift'
+          test "$(git diff --name-only "$red" "$green")" = 'Sources/Loom2D/Game2D.swift'
+          git diff --check "$base" "$green"
+          mkdir "$tmp/home" "$tmp/tmp"
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C" "DEVELOPER_DIR=$DEVELOPER_DIR")
+          args=(--package-path "$src" --scratch-path "$tmp/build" --jobs 2)
+          test "$(uname -m)" = x86_64
+          uname -m
+          sw_vers
+          df -h "$RUNNER_TEMP"
+          xcodebuild -version | grep -Fx 'Build version 17F113'
+          "${runenv[@]}" xcrun swift --version
+
+          git checkout -q --detach "$red"
+          printf 'Test-only commit: %s\n' "$(git rev-parse HEAD)"
+          rc=0
+          "${runenv[@]}" xcrun swift test "${args[@]}" --filter 'GameCoreTests[./]testPlay(DoesNotRepeatFirstFrameEvent|StartsImplicitClipOnce)$' >"$tmp/before.log" 2>&1 || rc=$?
+          tail -n 120 "$tmp/before.log"
+          test "$rc" -ne 0
+          for name in testPlayDoesNotRepeatFirstFrameEvent testPlayStartsImplicitClipOnce; do
+            grep -E "Test Case .*${name}.*failed" "$tmp/before.log"
+            grep -E "GameCoreTests[.]swift:[0-9]+: error:.*${name}.*XCTAssertEqual failed" "$tmp/before.log"
+          done
+
+          git checkout -q --detach "$green"
+          printf 'Corrected commit: %s\n' "$(git rev-parse HEAD)"
+          "${runenv[@]}" xcrun swift test "${args[@]}" --filter 'GameCoreTests[./]test(PlayDoesNotRepeatFirstFrameEvent|PlayStartsImplicitClipOnce|SpriteClipsFollowControllerAndFireEvents|ExplicitClipAndSpriteEnd|ControllerClipFiresItsFirstFrameEventBeforeAdvancing)$' 2>&1 | tee "$tmp/after.log"
+          for name in testPlayDoesNotRepeatFirstFrameEvent testPlayStartsImplicitClipOnce testSpriteClipsFollowControllerAndFireEvents testExplicitClipAndSpriteEnd testControllerClipFiresItsFirstFrameEventBeforeAdvancing; do
+            grep -E "Test Case .*${name}.*passed" "$tmp/after.log"
+          done
+          grep -E 'Executed 5 tests?, with 0 failures' "$tmp/after.log"
+          printf '%s\n' LOOM_P2D_SPRITE_START_EVENT_NATIVE_RED_GREEN_VERIFIED
