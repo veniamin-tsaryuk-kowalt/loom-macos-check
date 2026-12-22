@@ -1,0 +1,91 @@
+name: Loom independent SVG and docs regressions
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  svg-hue-red-green:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Witness the regression and verify the corrected suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=d1610e95dbcf5f04f163bb6066860d2eac4275fe
+          red=30e1456266f6d2703cf0c2db99fbf342bcd8521f
+          green=9ac54b804acb06fdface7326ae37b012b13f2d2a
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-verify.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --no-tags --no-recurse-submodules https://github.com/veniamin-tsaryuk-kowalt/Loom.git "$green"
+          cd "$src"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$green"
+          test "$(git rev-parse "$green^")" = "$red"
+          git merge-base --is-ancestor "$base" "$red"
+          test "$(git diff --name-only "$base" "$red")" = 'Tests/LoomTests/SVGTests.swift'
+          test "$(git diff --name-only "$red" "$green")" = 'Sources/LoomCompiler/SVG.swift'
+          git diff --check "$base" "$green"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C" "LOOM_PORTABLE=1")
+          args=(--package-path "$src" --scratch-path "$tmp/build" --jobs 2)
+          "${runenv[@]}" swift --version
+          test_name=SVGTests.testHSLWrapsLargeFiniteAnglesBeforeConverting
+          git checkout -q --detach "$red"
+          printf 'Test-only commit: %s\n' "$(git rev-parse HEAD)"
+          rc=0
+          "${runenv[@]}" swift test "${args[@]}" --filter "$test_name" >"$tmp/before.log" 2>&1 || rc=$?
+          tail -n 100 "$tmp/before.log"
+          test "$rc" -ne 0
+          grep -E 'Test Case .*testHSLWrapsLargeFiniteAnglesBeforeConverting.*failed' "$tmp/before.log"
+          grep -E 'SVGTests[.]swift:[0-9]+: error:.*testHSLWrapsLargeFiniteAnglesBeforeConverting.*XCTAssertEqual failed' "$tmp/before.log"
+          git checkout -q --detach "$green"
+          printf 'Corrected commit: %s\n' "$(git rev-parse HEAD)"
+          "${runenv[@]}" swift test "${args[@]}" --filter 'SVGTests' 2>&1 | tee "$tmp/after.log"
+          grep -E 'Test Case .*testHSLWrapsLargeFiniteAnglesBeforeConverting.*passed' "$tmp/after.log"
+          grep -F "Test Suite 'SVGTests' passed" "$tmp/after.log"
+          printf '%s\n' 'LOOM_LARGE_HUE_RED_GREEN_VERIFIED'
+  docs-whitespace-red-green:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Witness the regression and verify the corrected suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=4b64cb585eab73d61596cb03e6b97a18821df3f9
+          red=65662d640bcd8202134c06fbdae842e7bf0251b1
+          green=15f93844cec949e8b9d8d5ebd8d83208eddbf3c2
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-verify.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --no-tags --no-recurse-submodules https://github.com/veniamin-tsaryuk-kowalt/Loom.git "$green"
+          cd "$src"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$green"
+          test "$(git rev-parse "$green^")" = "$red"
+          git merge-base --is-ancestor "$base" "$red"
+          test "$(git diff --name-only "$base" "$red")" = 'Tests/LoomTests/DocsUTF8LimitTests.swift'
+          test "$(git diff --name-only "$red" "$green")" = 'Sources/LoomCompiler/DocsLookup.swift'
+          git diff --check "$base" "$green"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C" "LOOM_PORTABLE=1")
+          args=(--package-path "$src" --scratch-path "$tmp/build" --jobs 2)
+          "${runenv[@]}" swift --version
+          test_name=DocsUTF8LimitTests.testDocsSearchTreatsTabsAndCRLFAsSeparators
+          git checkout -q --detach "$red"
+          printf 'Test-only commit: %s\n' "$(git rev-parse HEAD)"
+          rc=0
+          "${runenv[@]}" swift test "${args[@]}" --filter "$test_name" >"$tmp/before.log" 2>&1 || rc=$?
+          tail -n 100 "$tmp/before.log"
+          test "$rc" -ne 0
+          grep -E 'Test Case .*testDocsSearchTreatsTabsAndCRLFAsSeparators.*failed' "$tmp/before.log"
+          grep -E 'DocsUTF8LimitTests[.]swift:[0-9]+: error:.*testDocsSearchTreatsTabsAndCRLFAsSeparators.*XCTAssertEqual failed' "$tmp/before.log"
+          git checkout -q --detach "$green"
+          printf 'Corrected commit: %s\n' "$(git rev-parse HEAD)"
+          "${runenv[@]}" swift test "${args[@]}" --filter 'DocsUTF8LimitTests' 2>&1 | tee "$tmp/after.log"
+          grep -E 'Test Case .*testDocsSearchTreatsTabsAndCRLFAsSeparators.*passed' "$tmp/after.log"
+          grep -F "Test Suite 'DocsUTF8LimitTests' passed" "$tmp/after.log"
+          printf '%s\n' 'LOOM_DOCS_WHITESPACE_RED_GREEN_VERIFIED'
