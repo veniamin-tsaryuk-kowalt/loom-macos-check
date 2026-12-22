@@ -1,0 +1,65 @@
+name: Loom motion.ease parity with decimal fixtures
+on:
+  workflow_dispatch:
+    inputs:
+      full_portable:
+        description: Run the entire portable suite after the focused gate
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  motion-ease-parity-red-green:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Witness the regression and verify portable coverage
+        shell: bash
+        env:
+          RUN_FULL_PORTABLE: ${{ inputs.full_portable }}
+        run: |
+          set -euo pipefail
+          base=445c38ec8c79db48b6af4250677f14c9e4e84250
+          red=2c6a7606acc1ac7fbb817e549e7de1cc606205b3
+          green=70d36a1c4c8a9690049cf720700bb1ec92118007
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-motion-ease-decimal.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=3 --no-tags --no-recurse-submodules https://github.com/veniamin-tsaryuk-kowalt/Loom.git "$green"
+          cd "$src"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$green"
+          test "$(git rev-parse "$green^")" = "$red"
+          test "$(git rev-parse "$red^")" = "$base"
+          test "$(git diff --name-only "$base" "$red")" = 'Tests/LoomTests/StandardLibraryTests.swift'
+          test "$(git diff --name-only "$red" "$green")" = 'Sources/LoomCore/Motion.swift'
+          git diff --check "$base" "$green"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C" "LOOM_PORTABLE=1")
+          args=(--package-path "$src" --scratch-path "$tmp/build" --jobs 2)
+          "${runenv[@]}" swift --version
+          test_name='StandardLibraryTests[./]testMotionEaseMatchesAnimationNearFlatTangents$'
+
+          git checkout -q --detach "$red"
+          printf 'Test-only commit: %s\n' "$(git rev-parse HEAD)"
+          rc=0
+          "${runenv[@]}" swift test "${args[@]}" --filter "$test_name" >"$tmp/before.log" 2>&1 || rc=$?
+          tail -n 120 "$tmp/before.log"
+          test "$rc" -ne 0
+          grep -E 'Test Case .*testMotionEaseMatchesAnimationNearFlatTangents.*failed' "$tmp/before.log"
+          grep -E 'StandardLibraryTests[.]swift:45: error:.*testMotionEaseMatchesAnimationNearFlatTangents.*XCTAssertEqual failed' "$tmp/before.log"
+
+          git checkout -q --detach "$green"
+          printf 'Corrected commit: %s\n' "$(git rev-parse HEAD)"
+          "${runenv[@]}" swift test "${args[@]}" --filter StandardLibraryTests 2>&1 | tee "$tmp/after.log"
+          grep -E 'Test Case .*testMotionEaseMatchesAnimationNearFlatTangents.*passed' "$tmp/after.log"
+          grep -F "Test Suite 'StandardLibraryTests' passed" "$tmp/after.log"
+          grep -E 'Executed [1-9][0-9]* tests?, with 0 failures' "$tmp/after.log"
+          printf '%s\n' LOOM_MOTION_EASE_PARITY_RED_GREEN_VERIFIED
+
+          if [[ "$RUN_FULL_PORTABLE" != true ]]; then exit 0; fi
+          "${runenv[@]}" swift test "${args[@]}" 2>&1 | tee "$tmp/portable-full.log"
+          grep -E 'Test Case .*testMotionEaseMatchesAnimationNearFlatTangents.*passed' "$tmp/portable-full.log"
+          grep -F "Test Suite 'All tests' passed" "$tmp/portable-full.log"
+          grep -E 'Executed [1-9][0-9]* tests?, with 0 failures' "$tmp/portable-full.log"
+          printf '%s\n' LOOM_MOTION_EASE_FULL_PORTABLE_VERIFIED
