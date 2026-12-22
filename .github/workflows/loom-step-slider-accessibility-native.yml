@@ -1,0 +1,63 @@
+name: Loom StepSlider accessibility native gate
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  step-slider-accessibility-native:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - name: Verify authored and empty native accessibility values
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=445c38ec8c79db48b6af4250677f14c9e4e84250
+          red=b167fe02d2d35c0259f4a5ee1729f45b706f3e15
+          green=1981bafa2646c5ced1b305f3c5b42c878ab39365
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-step-slider.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=3 --no-tags --no-recurse-submodules https://github.com/veniamin-tsaryuk-kowalt/Loom.git "$green"
+          cd "$src"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$green"
+          test "$(git rev-parse "$green^")" = "$red"
+          test "$(git rev-parse "$red^")" = "$base"
+          test "$(git diff --name-only "$base" "$red")" = 'Tests/LoomUITests/StepSliderTests.swift'
+          test "$(git diff --name-only "$red" "$green")" = 'Sources/LoomUI/Accessibility.swift'
+          git diff --check "$base" "$green"
+          mkdir "$tmp/home" "$tmp/tmp"
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C" "DEVELOPER_DIR=$DEVELOPER_DIR")
+          args=(--package-path "$src" --scratch-path "$tmp/build" --jobs 2)
+          test "$(uname -m)" = x86_64
+          uname -m
+          sw_vers
+          df -h "$RUNNER_TEMP"
+          xcodebuild -version | grep -Fx 'Build version 17F113'
+          "${runenv[@]}" xcrun swift --version
+
+          git checkout -q --detach "$red"
+          printf 'Test-only commit: %s\n' "$(git rev-parse HEAD)"
+          rc=0
+          "${runenv[@]}" xcrun swift test "${args[@]}" --filter 'StepSliderTests[./]testVoiceOverPrefersAnExplicitAccessibilityValue$' >"$tmp/before.log" 2>&1 || rc=$?
+          tail -n 120 "$tmp/before.log"
+          test "$rc" -ne 0
+          grep -E 'Test Case .*testVoiceOverPrefersAnExplicitAccessibilityValue.*failed' "$tmp/before.log"
+          # Both authored and explicitly empty values must fail at the observable AX getter.
+          for line in 323 328; do
+            grep -E "StepSliderTests[.]swift:$line: error:.*testVoiceOverPrefersAnExplicitAccessibilityValue.*XCTAssertEqual failed" "$tmp/before.log"
+          done
+
+          git checkout -q --detach "$green"
+          printf 'Corrected commit: %s\n' "$(git rev-parse HEAD)"
+          "${runenv[@]}" xcrun swift test "${args[@]}" --filter StepSliderTests 2>&1 | tee "$tmp/after.log"
+          grep -E 'Test Case .*testVoiceOverPrefersAnExplicitAccessibilityValue.*passed' "$tmp/after.log"
+          grep -F "Test Suite 'StepSliderTests' passed" "$tmp/after.log"
+          grep -E 'Executed [1-9][0-9]* tests?, with 0 failures' "$tmp/after.log"
+          if grep -E 'Test Case .*StepSliderTests.*skipped' "$tmp/after.log" | grep -v 'testPressLiftsTheGlassLensAndHidesTheThumb'; then
+            echo "Unexpected StepSlider test skip."
+            exit 1
+          fi
+          printf '%s\n' LOOM_STEP_SLIDER_ACCESSIBILITY_NATIVE_RED_GREEN_VERIFIED
