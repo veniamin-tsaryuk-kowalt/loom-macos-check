@@ -11,7 +11,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pin=e8780b94705ed19aabcdeeb14588464749373488
+          pin=dadd4589adb2f4de00a1449070121806295faeb1
           tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
           src="$tmp/src"
           export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
@@ -76,7 +76,7 @@ jobs:
           "${runenv[@]}" swift test "${args[@]}" --filter SVGTests 2>&1 | tee "$tmp/after.log"
           grep -E 'Test Case .*testDashArrayAcceptsXMLWhitespace.*passed' "$tmp/after.log"
           grep -F "Test Suite 'SVGTests' passed" "$tmp/after.log"
-          grep -E 'Executed 22 tests?, with 0 failures' "$tmp/after.log"
+          grep -E 'Executed 23 tests?, with 0 failures' "$tmp/after.log"
           printf '%s\n' LOOM_SVG_RED_GREEN_VERIFIED
           "${runenv[@]}" swift test "${args[@]}" 2>&1 | tee "$tmp/portable-full.log"
           grep -E 'Executed [1-9][0-9]* tests?, with 0 failures' "$tmp/portable-full.log"
@@ -89,7 +89,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pin=e8780b94705ed19aabcdeeb14588464749373488
+          pin=dadd4589adb2f4de00a1449070121806295faeb1
           tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
           src="$tmp/src"
           export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
@@ -200,7 +200,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pin=e8780b94705ed19aabcdeeb14588464749373488
+          pin=dadd4589adb2f4de00a1449070121806295faeb1
           tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
           src="$tmp/src"
           export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
