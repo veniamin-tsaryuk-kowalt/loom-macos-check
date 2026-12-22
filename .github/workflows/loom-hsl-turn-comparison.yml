@@ -1,0 +1,70 @@
+name: Loom HSL numeric comparison
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  compare-angle-normalization:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Evaluate extracted Swift functions from PRs 1198 and 1195
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift --version
+          swift - <<'SWIFT_EOF'
+          import Foundation
+          
+          func degrees(_ token: String) -> Double? {
+                              for (unit, period) in [("grad", 400.0), ("rad", 2 * Double.pi), ("turn", 1.0)] where token.hasSuffix(unit) {
+                                  guard let value = Double(token.dropLast(unit.count)), value.isFinite else { return nil }
+                                  return value.truncatingRemainder(dividingBy: period) / period * 360
+                              }
+                              guard let value = Double(token.hasSuffix("deg") ? token.dropLast(3) : token[...]), value.isFinite else { return nil }
+                              return value
+                          }
+          
+          func hue(_ s: String) -> Double? {
+                          for (unit, scale) in [("deg", 1.0), ("grad", 0.9), ("rad", 180 / Double.pi), ("turn", 360.0)] where s.hasSuffix(unit) {
+                              guard let value = Double(s.dropLast(unit.count)), value.isFinite else { return nil }
+                              return value * scale
+                          }
+                          guard let value = Double(s), value.isFinite else { return nil }
+                          return value
+                      }
+          
+          func rgba(_ r: Double, _ g: Double, _ b: Double, _ a: Double) -> UInt32 {
+                  func byte(_ v: Double) -> UInt32 { UInt32(max(0, min(255, v.rounded()))) }
+                  return byte(r) << 24 | byte(g) << 16 | byte(b) << 8 | byte(a * 255)
+              }
+          
+          func hsl(_ h: Double, _ s: Double, _ l: Double) -> (Double, Double, Double) {
+                  let hh = (h.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360) / 360
+                  let q = l < 0.5 ? l * (1 + s) : l + s - l * s
+                  let p = 2 * l - q
+                  func f(_ t0: Double) -> Double {
+                      var t = t0
+                      if t < 0 { t += 1 }
+                      if t > 1 { t -= 1 }
+                      if t < 1.0 / 6 { return p + (q - p) * 6 * t }
+                      if t < 0.5 { return q }
+                      if t < 2.0 / 3 { return p + (q - p) * (2.0 / 3 - t) * 6 }
+                      return p
+                  }
+                  return (f(hh + 1.0 / 3), f(hh), f(hh - 1.0 / 3))
+              }
+          
+          func paint(_ degrees: Double) -> UInt32 {
+              let (r, g, b) = hsl(degrees, 1, 0.5)
+              return rgba(r * 255, g * 255, b * 255, 1)
+          }
+          for sample in ["0.5turn", "1e308turn", "1000000000000001turn"] {
+              let a = paint(degrees(sample)!)
+              let b = paint(hue(sample)!)
+              print("\(sample) #1198=\(String(a, radix: 16)) #1195=\(String(b, radix: 16))")
+              if sample == "0.5turn" { precondition(a == 0x00ff_ffff && b == a) }
+              if sample == "1e308turn" { precondition(a == 0xff00_00ff && b == 0x0000_00ff) }
+              if sample == "1000000000000001turn" { precondition(a == 0xff00_00ff && b == 0xff66_00ff) }
+          }
+          print("LOOM_HSL_EXTRACTED_SWIFT_COMPARISON_VERIFIED")
+          SWIFT_EOF
