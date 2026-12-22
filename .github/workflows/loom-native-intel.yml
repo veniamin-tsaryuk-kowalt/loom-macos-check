@@ -1,0 +1,77 @@
+name: Loom native Intel validation
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  svg-native-intel:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - name: Run Loom native test suite with SVG regression fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=e6ec664810da0dbacc5fcda808820b36e91e7ec4
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=1 --no-tags --no-recurse-submodules https://github.com/TelegramMessenger/Loom.git "$pin"
+          test "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" = "$pin"
+          git -C "$src" -c credential.helper= checkout -q --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+          printf 'Loom commit: %s\n' "$pin"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C")
+          cd "$src"
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          runenv+=("DEVELOPER_DIR=$DEVELOPER_DIR")
+          test "$(uname -m)" = x86_64
+          uname -m
+          sw_vers
+          df -h "$RUNNER_TEMP"
+          xcodebuild -version | grep -Fx 'Build version 17F113'
+          xcrun swift --version
+          cat > "$tmp/svg-test.patch" <<'PATCH_EOF'
+          --- a/Tests/LoomTests/SVGTests.swift
+          +++ b/Tests/LoomTests/SVGTests.swift
+          @@ -274,6 +274,15 @@
+                   XCTAssertEqual(c.transform(c.nodes[2].transform), CGAffineTransform(translationX: 5, y: 5))
+                   XCTAssertEqual(c.transform(c.nodes[3].transform), CGAffineTransform(scaleX: 2, y: 2))
+                   XCTAssertNil(c.validate(.app))
+          +    }
+          +
+          +    func testDashArrayAcceptsXMLWhitespace() throws {
+          +        for separator in [" ", ",", "\t", "\n", "\r", "\r\n", "&#13;"] {
+          +            let (content, warnings) = try vector("<svg viewBox='0 0 20 20'><rect width='12' height='8' stroke='black' stroke-dasharray='1\(separator)2'/></svg>")
+          +            XCTAssertEqual(warnings, [], separator.debugDescription)
+          +            XCTAssertEqual(content.nodes.first?.dashCount, 2, separator.debugDescription)
+          +            XCTAssertEqual(Array(content.dashes), [1, 2], separator.debugDescription)
+          +        }
+               }
+           
+               func testUnsafeAndUnsupportedContentIsIgnoredWithWarnings() throws {
+          PATCH_EOF
+          cat > "$tmp/svg-fix.patch" <<'PATCH_EOF'
+          --- a/Sources/LoomCompiler/SVG.swift
+          +++ b/Sources/LoomCompiler/SVG.swift
+          @@ -453,7 +453,7 @@
+                           var parsed: [Float] = []
+                           var valid = true
+                           var hasNonZero = false
+          -                for token in v.split(whereSeparator: { $0 == "," || $0 == " " || $0 == "\t" || $0 == "\n" }) {
+          +                for token in v.split(whereSeparator: { $0 == "," || $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" || $0 == "\r\n" }) {
+                               guard let len = length(String(token), axis: 2), len >= 0 else {
+                                   valid = false
+                                   break
+          PATCH_EOF
+          git apply --check "$tmp/svg-test.patch"
+          git apply "$tmp/svg-test.patch"
+          git apply --check "$tmp/svg-fix.patch"
+          git apply "$tmp/svg-fix.patch"
+          git diff --check
+          "${runenv[@]}" xcrun swift test --package-path "$src" --scratch-path "$tmp/native-suite" --jobs 2 2>&1 | tee "$tmp/native.log"
+          grep -E 'Test Case .*testDashArrayAcceptsXMLWhitespace.*passed' "$tmp/native.log"
+          grep -E 'Executed [1-9][0-9]* tests?, with 0 failures' "$tmp/native.log"
+          printf '%s\n' LOOM_SVG_NATIVE_INTEL_SUITE_VERIFIED
