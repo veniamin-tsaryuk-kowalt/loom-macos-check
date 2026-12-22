@@ -1,0 +1,42 @@
+name: Loom macOS runner check
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  runner-check:
+    runs-on: macos-26
+    timeout-minutes: 5
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Verify native toolchain and record storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          test "$(uname -m)" = arm64
+          printf 'ImageOS=%s ImageVersion=%s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          test -x "$DEVELOPER_DIR/usr/bin/xcodebuild"
+          chosen="$(xcodebuild -version)"
+          printf '%s\n' "$chosen"
+          printf '%s\n' "$chosen" | grep -Fx 'Xcode 26.6'
+          printf '%s\n' "$chosen" | grep -Fx 'Build version 17F113'
+          sdk="$(xcrun --sdk macosx --show-sdk-path)"
+          test -d "$sdk"
+          printf 'SDK: %s (%s)\n' "$sdk" "$(xcrun --sdk macosx --show-sdk-version)"
+          xcrun swift --version
+          df -Pk "$RUNNER_TEMP" "$GITHUB_WORKSPACE"
+      - name: Compile link and run a minimal AppKit program
+        shell: bash
+        run: |
+          set -euo pipefail
+          probe="$(mktemp -d "$RUNNER_TEMP/loom-runner.XXXXXX")"
+          cat >"$probe/main.swift" <<'SWIFT'
+          import AppKit
+          let code = NSEvent.ModifierFlags.command.rawValue
+          precondition(code != 0)
+          print("appkit-probe: ok")
+          SWIFT
+          xcrun --sdk macosx swiftc "$probe/main.swift" -o "$probe/appkit-probe"
+          test "$("$probe/appkit-probe")" = 'appkit-probe: ok'
+          printf '%s\n' 'appkit-probe: ok'
