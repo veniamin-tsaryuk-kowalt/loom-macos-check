@@ -31,7 +31,7 @@ jobs:
           runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C" "LOOM_PORTABLE=1")
           args=(--package-path "$src" --scratch-path "$tmp/build" --jobs 2)
           "${runenv[@]}" swift --version
-          test_name='MarkdownLabelTests[./]testRichCodeBracketsDoNotChangeLinkLabelDepth
+          test_name='MarkdownLabelTests[./]testRichCodeBracketsDoNotChangeLinkLabelDepth'
           git checkout -q --detach "$red"
           printf 'Test-only commit: %s\n' "$(git rev-parse HEAD)"
           rc=0
@@ -50,19 +50,3 @@ jobs:
           grep -F "Test Suite 'MarkdownLabelTests' passed" "$tmp/after.log"
           grep -E 'Executed [1-9][0-9]* tests?, with 0 failures' "$tmp/after.log"
           printf '%s\n' 'LOOM_RICH_CODE_LINKS_CURRENT_RED_GREEN_VERIFIED'
-
-          git checkout -q --detach "$red"
-          printf 'Test-only commit: %s\n' "$(git rev-parse HEAD)"
-          rc=0
-          "${runenv[@]}" swift test "${args[@]}" --filter "$test_name" >"$tmp/before.log" 2>&1 || rc=$?
-          tail -n 100 "$tmp/before.log"
-          test "$rc" -ne 0
-          grep -E 'Test Case .*testRichCodeBracketsDoNotChangeLinkLabelDepth.*failed' "$tmp/before.log"
-          grep -E 'MarkdownLabelTests[.]swift:[0-9]+: error:.*testRichCodeBracketsDoNotChangeLinkLabelDepth.*XCTAssertEqual failed' "$tmp/before.log"
-          git checkout -q --detach "$green"
-          printf 'Corrected commit: %s\n' "$(git rev-parse HEAD)"
-          "${runenv[@]}" swift test "${args[@]}" --filter 'MarkdownLabelTests' 2>&1 | tee "$tmp/after.log"
-          grep -E 'Test Case .*testRichCodeBracketsDoNotChangeLinkLabelDepth.*passed' "$tmp/after.log"
-          grep -E 'Test Case .*testRichLinkScanRespectsEscapedAndUnmatchedBackticks.*passed' "$tmp/after.log"
-          grep -F "Test Suite 'MarkdownLabelTests' passed" "$tmp/after.log"
-          printf '%s\n' 'LOOM_RICH_CODE_LINKS_RED_GREEN_VERIFIED'
