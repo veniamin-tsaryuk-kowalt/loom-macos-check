@@ -1,0 +1,48 @@
+name: Loom sprite terminal seek regression
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  sprite-terminal-seek-red-green:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Witness the regression and verify the corrected suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=f870340680517c6094b15c6db81227047127e3d1
+          red=0217324b9125531c43e2442eee223f07a7f455c1
+          green=e9d349f9bbb58f619f2e97837449296af580ea2f
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-verify.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --no-tags --no-recurse-submodules https://github.com/veniamin-tsaryuk-kowalt/Loom.git "$green"
+          cd "$src"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$green"
+          test "$(git rev-parse "$green^")" = "$red"
+          git merge-base --is-ancestor "$base" "$red"
+          test "$(git diff --name-only "$base" "$red")" = 'Tests/LoomTests/SpriteSeekBoundaryTests.swift'
+          test "$(git diff --name-only "$red" "$green")" = 'Sources/LoomGame/Sprites.swift'
+          git diff --check "$base" "$green"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C" "LOOM_PORTABLE=1")
+          args=(--package-path "$src" --scratch-path "$tmp/build" --jobs 2)
+          "${runenv[@]}" swift --version
+          test_name=SpriteSeekBoundaryTests.testSeekingPastAOneShotClipMatchesFinishedPlayback
+          git checkout -q --detach "$red"
+          printf 'Test-only commit: %s\n' "$(git rev-parse HEAD)"
+          rc=0
+          "${runenv[@]}" swift test "${args[@]}" --filter "$test_name" >"$tmp/before.log" 2>&1 || rc=$?
+          tail -n 100 "$tmp/before.log"
+          test "$rc" -ne 0
+          grep -E 'Test Case .*testSeekingPastAOneShotClipMatchesFinishedPlayback.*failed' "$tmp/before.log"
+          grep -E 'SpriteSeekBoundaryTests[.]swift:[0-9]+: error:.*testSeekingPastAOneShotClipMatchesFinishedPlayback.*XCTAssertEqual failed' "$tmp/before.log"
+          git checkout -q --detach "$green"
+          printf 'Corrected commit: %s\n' "$(git rev-parse HEAD)"
+          "${runenv[@]}" swift test "${args[@]}" --filter 'SpriteSeekBoundaryTests|SpritePauseTests' 2>&1 | tee "$tmp/after.log"
+          grep -E 'Test Case .*testSeekingPastAOneShotClipMatchesFinishedPlayback.*passed' "$tmp/after.log"
+          grep -F "Test Suite 'SpriteSeekBoundaryTests' passed" "$tmp/after.log"
+          printf '%s\n' 'LOOM_SPRITE_TERMINAL_SEEK_RED_GREEN_VERIFIED'
