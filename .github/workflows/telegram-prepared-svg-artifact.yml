@@ -1,0 +1,296 @@
+name: Telegram prepared SVG before and after rasters
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  prepared-svg-stroke-artifact:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    env:
+      SVG_ARTIFACT_DIR: ${{ runner.temp }}/telegram-svg-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Verify the prepared raster against the direct SVG raster
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$SVG_ARTIFACT_DIR"
+          source_sha=6182b505c25041f4d12aea5d23d90be9478c325e
+          tmp="$(mktemp -d "$RUNNER_TEMP/telegram-prepared-svg.XXXXXX")"
+          src="$tmp/src"
+          mkdir "$tmp/home" "$tmp/tmp"
+          developer_dir=/Applications/Xcode_26.6.app/Contents/Developer
+          clean=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C" "DEVELOPER_DIR=$developer_dir")
+          git_cmd=("${clean[@]}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https git -c credential.helper= -c http.extraHeader=)
+          test "$(uname -m)" = x86_64
+          sw_vers
+          "${clean[@]}" xcodebuild -version | grep -Fx "Build version 17F113"
+          "${clean[@]}" xcrun swift --version
+          "${git_cmd[@]}" init -q --template= "$src"
+          cd "$src"
+          "${git_cmd[@]}" config core.hooksPath /dev/null
+          "${git_cmd[@]}" remote add origin https://github.com/TelegramMessenger/telegram-macos.git
+          "${git_cmd[@]}" config remote.origin.promisor true
+          "${git_cmd[@]}" config remote.origin.partialclonefilter blob:none
+          "${git_cmd[@]}" fetch --depth=1 --no-tags --no-recurse-submodules --filter=blob:none origin "$source_sha"
+          test "$("${git_cmd[@]}" rev-parse "FETCH_HEAD^{commit}")" = "$source_sha"
+          "${git_cmd[@]}" sparse-checkout set --no-cone /packages/Svg/
+          "${git_cmd[@]}" checkout -q --detach FETCH_HEAD
+          test "$("${git_cmd[@]}" rev-parse HEAD)" = "$source_sha"
+          test "$("${git_cmd[@]}" rev-parse HEAD:packages/Svg/Package.swift)" = eebcfcad3e755e0a323374f546aed6a570cbfbdb
+          test "$("${git_cmd[@]}" rev-parse HEAD:packages/Svg/Sources/Svg.m)" = 98ca01f4fcd1f7e0a02c677257bcb8b5fe9d85ef
+          test "$("${git_cmd[@]}" rev-parse HEAD:packages/Svg/PublicHeaders/Svg/Svg.h)" = 23d00790ac29771cfeee142acd7fc3308bf8425c
+          test -z "$("${git_cmd[@]}" status --porcelain --untracked-files=all)"
+          printf "Telegram macOS pin: %s\n" "$source_sha"
+          cat > "$tmp/test.patch" <<'TEST_PATCH'
+          diff --git a/packages/Svg/Package.swift b/packages/Svg/Package.swift
+          --- a/packages/Svg/Package.swift
+          +++ b/packages/Svg/Package.swift
+          @@ -17,4 +17,6 @@
+           #if !os(macOS)
+           package.products.removeAll { $0.name == "Svg" }
+           package.targets.removeAll { $0.name == "Svg" }
+          +#else
+          +package.targets.append(.testTarget(name: "SvgRenderingTests", dependencies: ["Svg"]))
+           #endif
+          diff --git a/packages/Svg/Tests/SvgRenderingTests/PreparedSvgStrokeTests.swift b/packages/Svg/Tests/SvgRenderingTests/PreparedSvgStrokeTests.swift
+          new file mode 100644
+          --- /dev/null
+          +++ b/packages/Svg/Tests/SvgRenderingTests/PreparedSvgStrokeTests.swift
+          @@ -0,0 +1,68 @@
+          +import CoreGraphics
+          +import Foundation
+          +import ImageIO
+          +import Svg
+          +import XCTest
+          +
+          +final class PreparedSvgStrokeTests: XCTestCase {
+          +    private func strokeCoverage(_ image: CGImage) throws -> [Bool] {
+          +        let raw = try XCTUnwrap(image.dataProvider?.data)
+          +        let bytes = [UInt8](raw as Data)
+          +        let valid = image.bitsPerPixel == 32 && image.bitsPerComponent == 8
+          +            && image.alphaInfo == .premultipliedFirst
+          +            && image.bitmapInfo.intersection(.byteOrderMask) == .byteOrder32Little
+          +            && image.bytesPerRow >= image.width * 4
+          +            && bytes.count >= image.height * image.bytesPerRow
+          +        let pixels = try XCTUnwrap(valid ? bytes : nil)
+          +        return (0..<image.height).flatMap { row in
+          +            (0..<image.width).map { column in pixels[row * image.bytesPerRow + column * 4] > 127 }
+          +        }
+          +    }
+          +
+          +    private func capture(_ image: CGImage, coverage: [Bool], kind: String) throws {
+          +        let environment = ProcessInfo.processInfo.environment
+          +        guard let directory = environment["SVG_EVIDENCE_DIRECTORY"] else { return }
+          +        let phase = try XCTUnwrap(environment["SVG_EVIDENCE_PHASE"])
+          +        guard phase == "before" || phase == "after" else {
+          +            throw CocoaError(.fileWriteInvalidFileName)
+          +        }
+          +        let base = URL(fileURLWithPath: directory, isDirectory: true)
+          +            .appendingPathComponent("telegram-svg-\(phase)-\(kind)")
+          +        let file = base.appendingPathExtension("png")
+          +        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(file as CFURL, "public.png" as CFString, 1, nil))
+          +        CGImageDestinationAddImage(destination, image, nil)
+          +        guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
+          +        try Data(coverage.map { $0 ? UInt8(255) : UInt8(0) })
+          +            .write(to: base.appendingPathExtension("mask"), options: .atomic)
+          +    }
+          +
+          +    func testPreparedStrokeKeepsItsOwnCapAndJoin() throws {
+          +        let background = CGColor(gray: 0, alpha: 1)
+          +        let foreground = CGColor(gray: 1, alpha: 1)
+          +        let styles = [("butt", "round"), ("round", "bevel"), ("square", "miter")]
+          +        for (cap, join) in styles {
+          +            let source = Data("""
+          +            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+          +              <path d="M 16 44 L 32 20 L 48 44" fill="none" stroke="#fff" stroke-width="10"
+          +                    stroke-linecap="\(cap)" stroke-linejoin="\(join)" stroke-miterlimit="4"/>
+          +            </svg>
+          +            """.utf8)
+          +            let commands = try XCTUnwrap(prepareSvgImage(source))
+          +            for scale in [CGFloat(1), 2, 3] {
+          +                let direct = try XCTUnwrap(createSvgImage(source, .zero, background, foreground, scale, false))
+          +                let prepared = try XCTUnwrap(createPreparedSvgImage(commands, .zero, background, scale))
+          +                let dimension = 64 * Int(scale)
+          +                XCTAssertEqual([direct.width, direct.height], [dimension, dimension])
+          +                XCTAssertEqual([prepared.width, prepared.height], [dimension, dimension])
+          +                let expected = try strokeCoverage(direct)
+          +                let actual = try strokeCoverage(prepared)
+          +                XCTAssertTrue(expected.contains(true) && expected.contains(false))
+          +                if cap == "butt", join == "round", scale == 1 {
+          +                    try capture(direct, coverage: expected, kind: "direct")
+          +                    try capture(prepared, coverage: actual, kind: "prepared")
+          +                }
+          +                XCTAssertTrue(actual == expected, "PREPARED_SVG_STROKE_COVERAGE \(cap)/\(join) @ \(Int(scale))x")
+          +            }
+          +        }
+          +    }
+          +}
+          TEST_PATCH
+          cat > "$tmp/fix.patch" <<'FIX_PATCH'
+          diff --git a/packages/Svg/Sources/Svg.m b/packages/Svg/Sources/Svg.m
+          --- a/packages/Svg/Sources/Svg.m
+          +++ b/packages/Svg/Sources/Svg.m
+          @@ -758,7 +758,7 @@ CGImageRef _Nullable createPreparedSvgImage(NSData * _Nonnull data, CGSize size,
+                           CGContextSetMiterLimit(context, cmd.miterLimit);
+                           CGContextSetLineWidth(context, cmd.lineWidth);
+                           CGContextSetLineCap(context, cmd.cap);
+          -                CGContextSetLineCap(context, cmd.join);
+          +                CGContextSetLineJoin(context, cmd.join);
+                           break;
+                       case SvgBeginPath: CGContextBeginPath(context); break;
+                       case SvgMove: CGContextMoveToPoint(context, cmd.x1, cmd.y1); break;
+          FIX_PATCH
+          "${git_cmd[@]}" apply --index --check --whitespace=error-all "$tmp/test.patch"
+          "${git_cmd[@]}" apply --index --whitespace=error-all "$tmp/test.patch"
+          expected_red=$(printf 'M\tpackages/Svg/Package.swift\nA\tpackages/Svg/Tests/SvgRenderingTests/PreparedSvgStrokeTests.swift\n')
+          test "$("${git_cmd[@]}" diff --cached --name-status)" = "$expected_red"
+          "${git_cmd[@]}" diff --cached --check
+          "${git_cmd[@]}" diff --exit-code
+          args=(--package-path "$src/packages/Svg" --scratch-path "$tmp/build" --jobs 2)
+          rc=0
+          "${clean[@]}" "SVG_EVIDENCE_DIRECTORY=$SVG_ARTIFACT_DIR" SVG_EVIDENCE_PHASE=before \
+            xcrun swift test "${args[@]}" --filter PreparedSvgStrokeTests 2>&1 | tee "$tmp/before.log" || rc=$?
+          test "$rc" -ne 0
+          grep -E "Test Case .*testPreparedStrokeKeepsItsOwnCapAndJoin.*failed" "$tmp/before.log"
+          grep -E "PreparedSvgStrokeTests[.]swift:[0-9]+: error:.*testPreparedStrokeKeepsItsOwnCapAndJoin.*XCTAssertTrue failed.*PREPARED_SVG_STROKE_COVERAGE butt/round @ 1x" "$tmp/before.log"
+          printf "%s\n" TELEGRAM_PREPARED_SVG_STROKE_NATIVE_RED_CONFIRMED
+          "${git_cmd[@]}" apply --index --check --whitespace=error-all "$tmp/fix.patch"
+          "${git_cmd[@]}" apply --index --whitespace=error-all "$tmp/fix.patch"
+          expected_green=$(printf 'M\tpackages/Svg/Package.swift\nM\tpackages/Svg/Sources/Svg.m\nA\tpackages/Svg/Tests/SvgRenderingTests/PreparedSvgStrokeTests.swift\n')
+          test "$("${git_cmd[@]}" diff --cached --name-status)" = "$expected_green"
+          "${git_cmd[@]}" diff --cached --check
+          "${git_cmd[@]}" diff --exit-code
+          "${clean[@]}" "SVG_EVIDENCE_DIRECTORY=$SVG_ARTIFACT_DIR" SVG_EVIDENCE_PHASE=after \
+            xcrun swift test "${args[@]}" 2>&1 | tee "$tmp/after.log"
+          for name in testPreparedStrokeKeepsItsOwnCapAndJoin testCanvas testPlayback testInvalidOperandsDoNotPublishPartialCommands; do
+            grep -E "Test Case .*${name}.*passed" "$tmp/after.log"
+          done
+          grep -E "Executed 4 tests?, with 0 failures" "$tmp/after.log"
+          printf "%s\n" TELEGRAM_PREPARED_SVG_STROKE_NATIVE_RED_GREEN_VERIFIED
+          "${clean[@]}" /usr/bin/python3 -B - "$SVG_ARTIFACT_DIR" <<'PY'
+          import struct
+          import sys
+          import zlib
+          from pathlib import Path
+          
+          SIGNATURE = b"\x89PNG\r\n\x1a\n"
+          DIMENSION = 64
+          SMALL_SCALE = 3
+          GLYPHS = {
+              "1": (4, 12, 4, 4, 4, 4, 14), "A": (14, 17, 17, 31, 17, 17, 17), "B": (30, 17, 17, 30, 17, 17, 30),
+              "C": (14, 17, 16, 16, 16, 17, 14), "D": (30, 17, 17, 17, 17, 17, 30), "E": (31, 16, 16, 30, 16, 16, 31),
+              "F": (31, 16, 16, 30, 16, 16, 16), "G": (14, 17, 16, 23, 17, 17, 14), "H": (17, 17, 17, 31, 17, 17, 17),
+              "I": (14, 4, 4, 4, 4, 4, 14), "J": (7, 2, 2, 2, 18, 18, 12), "K": (17, 18, 20, 24, 20, 18, 17),
+              "L": (16, 16, 16, 16, 16, 16, 31), "M": (17, 27, 21, 21, 17, 17, 17), "N": (17, 25, 21, 19, 17, 17, 17),
+              "O": (14, 17, 17, 17, 17, 17, 14), "P": (30, 17, 17, 30, 16, 16, 16), "R": (30, 17, 17, 30, 20, 18, 17),
+              "S": (15, 16, 16, 14, 1, 1, 30), "T": (31, 4, 4, 4, 4, 4, 4), "U": (17, 17, 17, 17, 17, 17, 14),
+              "V": (17, 17, 17, 17, 17, 10, 4), "X": (17, 17, 10, 4, 10, 17, 17), "Y": (17, 17, 10, 4, 4, 4, 4),
+              "Z": (31, 1, 2, 4, 8, 16, 31), " ": (0, 0, 0, 0, 0, 0, 0),
+          }
+          
+          
+          def chunk(kind, payload):
+              return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+          
+          
+          def png(width, height, gray):
+              assert len(gray) == width * height
+              rows = b"".join(b"\0" + gray[y * width:(y + 1) * width] for y in range(height))
+              return SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
+          
+          
+          def chart(masks):
+              width, height = 472, 552
+              gray = bytearray([20]) * (width * height)
+          
+              def rect(x, y, w, h, color):
+                  assert 0 <= x <= x + w <= width and 0 <= y <= y + h <= height
+                  row = bytes([color]) * w
+                  for line in range(y, y + h):
+                      p = line * width + x
+                      gray[p:p+w] = row
+          
+              def label(title, x, y, size, color):
+                  for c in title:
+                      for j, bits in enumerate(GLYPHS[c]):
+                          for i in range(5):
+                              if bits & (1 << (4 - i)):
+                                  rect(x + i * size, y + j * size, size, size, color)
+                      x += 6 * size
+          
+              label("TELEGRAM PREPARED SVG", 30, 14, 3, 250)
+              label("BUTT CAP   ROUND JOIN   1X", 30, 43, 2, 200)
+              label("DIRECT SVG", 30, 66, 2, 200)
+              label("PREPARED SVG", 250, 66, 2, 200)
+              for phase, y in (("before", 94), ("after", 318)):
+                  label(phase.upper(), 30, y, 2, 245)
+                  for kind, x in (("direct", 30), ("prepared", 250)):
+                      rect(x-1, y+19, 194, 194, 105)
+                      source = masks[(phase, kind)]
+                      for j in range(DIMENSION):
+                          yoff = y + 20 + j * SMALL_SCALE
+                          row = b"".join(bytes([sample]) * SMALL_SCALE
+                                         for sample in source[j * DIMENSION:(j + 1) * DIMENSION])
+                          for i in range(SMALL_SCALE):
+                              pos = (yoff + i) * width + x
+                              gray[pos:pos+len(row)] = row
+              label("NORMALIZED STROKE COVERAGE", 30, 536, 1, 180)
+              return png(width, height, bytes(gray))
+          
+          
+          def main(directory):
+              masks = {}
+              files = []
+              for phase in ("before", "after"):
+                  for kind in ("direct", "prepared"):
+                      base = directory / f"telegram-svg-{phase}-{kind}"
+                      raw = base.with_suffix(".png")
+                      data = raw.read_bytes()
+                      assert data.startswith(SIGNATURE) and data[12:16] == b"IHDR"
+                      assert struct.unpack_from(">II", data, 16) == (DIMENSION, DIMENSION)
+                      assert len(data) < 32768
+                      normalized = base.with_suffix(".mask")
+                      coverage = normalized.read_bytes()
+                      assert len(coverage) == DIMENSION * DIMENSION and set(coverage) == {0, 255}
+                      masks[(phase, kind)] = coverage
+                      files.append(normalized)
+              reference = masks[("before", "direct")]
+              assert reference == masks[("after", "direct")]
+              assert reference == masks[("after", "prepared")]
+              different = sum(a != b for a, b in zip(reference, masks[("before", "prepared")]))
+              assert different > 0
+              (directory / "telegram-svg-comparison-normalized.png").write_bytes(chart(masks))
+              (directory / "telegram-svg-evidence.txt").write_text(
+                  "Telegram macOS, Svg package only. Not a screenshot of the Telegram app.\n"
+                  "Pin: 6182b505c25041f4d12aea5d23d90be9478c325e\n"
+                  "Generic mount-shaped path, butt cap, round join, 64x64 px at 1x.\n"
+                  "Four raw PNGs are lossless ImageIO encodings of returned CGImages; no edits.\n"
+                  "The comparison PNG shows actual raster coverage, normalized to black/white.\n"
+                  "The same validated little-endian 8-bit RGB channel used by the XCTest was\n"
+                  "thresholded at >127; each coverage pixel is shown as a 3x3 block.\n"
+                  "Before and after are separate native test invocations. Direct stayed unchanged.\n"
+                  f"Before: prepared coverage differs from direct by {different} of 4096 pixels.\n"
+                  "After: no coverage pixels differ. This is coverage equality, not PNG byte equality.\n",
+                  encoding="utf-8",
+              )
+              for path in files:
+                  path.unlink()
+              print(f"TELEGRAM_PREPARED_SVG_ARTIFACT_VERIFIED before_diff_pixels={different} after_diff_pixels=0")
+          
+          
+          if __name__ == "__main__":
+              main(Path(sys.argv[1]))
+          PY
+      - name: Save actual PNGs and the labeled comparison
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: telegram-prepared-svg-evidence
+          path: |
+            ${{ env.SVG_ARTIFACT_DIR }}/telegram-svg-before-direct.png
+            ${{ env.SVG_ARTIFACT_DIR }}/telegram-svg-before-prepared.png
+            ${{ env.SVG_ARTIFACT_DIR }}/telegram-svg-after-direct.png
+            ${{ env.SVG_ARTIFACT_DIR }}/telegram-svg-after-prepared.png
+            ${{ env.SVG_ARTIFACT_DIR }}/telegram-svg-comparison-normalized.png
+            ${{ env.SVG_ARTIFACT_DIR }}/telegram-svg-evidence.txt
+          if-no-files-found: error
+          retention-days: 7
