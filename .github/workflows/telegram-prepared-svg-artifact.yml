@@ -6,14 +6,14 @@ jobs:
   prepared-svg-stroke-artifact:
     runs-on: macos-26-intel
     timeout-minutes: 20
-    env:
-      SVG_ARTIFACT_DIR: ${{ runner.temp }}/telegram-svg-evidence-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Verify the prepared raster against the direct SVG raster
         shell: bash
         run: |
           set -euo pipefail
+          export SVG_ARTIFACT_DIR="$RUNNER_TEMP/telegram-svg-evidence-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir "$SVG_ARTIFACT_DIR"
+          printf 'SVG_ARTIFACT_DIR=%s\n' "$SVG_ARTIFACT_DIR" >> "$GITHUB_ENV"
           source_sha=6182b505c25041f4d12aea5d23d90be9478c325e
           tmp="$(mktemp -d "$RUNNER_TEMP/telegram-prepared-svg.XXXXXX")"
           src="$tmp/src"
