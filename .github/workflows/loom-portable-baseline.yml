@@ -1,0 +1,90 @@
+name: Loom portable baseline matrix
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  portable-tests:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: PlatformServices macOS
+            runner: macos-26
+            package: PlatformServices
+          - label: ChatHistoryPosition macOS
+            runner: macos-26
+            package: ChatHistoryPosition
+          - label: ChatHistoryPosition Ubuntu
+            runner: ubuntu-26.04
+            package: ChatHistoryPosition
+    env:
+      PACKAGE: ${{ matrix.package }}
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_ALLOW_PROTOCOL: https
+    steps:
+      - name: Fetch exact public package and run its baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=a34932e24f77df428cf2b3c33c21cb3a4586fef7
+          case "$PACKAGE" in
+            PlatformServices|ChatHistoryPosition) ;;
+            *) exit 2 ;;
+          esac
+          printf 'ImageOS=%s ImageVersion=%s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          if [ "$(uname -s)" = Darwin ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+            test "$(uname -m)" = arm64
+            sw_vers
+            xcodebuild -version | grep -Fx 'Build version 17F113'
+            swift_cmd=(xcrun swift)
+          else
+            test "$PACKAGE" = ChatHistoryPosition
+            test -r /etc/os-release
+            grep -E '^(ID|VERSION_ID)=' /etc/os-release
+            grep -Eq '^ID="?ubuntu"?$' /etc/os-release
+            grep -Eq '^VERSION_ID="?26[.]04"?$' /etc/os-release
+            swift_cmd=(swift)
+          fi
+          "${swift_cmd[@]}" --version
+          root="$(mktemp -d "$RUNNER_TEMP/loom-portable.XXXXXX")"
+          src="$root/src"
+          mkdir "$root/home" "$root/tmp"
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" remote add origin https://github.com/TelegramMessenger/telegram-macos.git
+          git -C "$src" -c credential.helper= fetch --depth=1 --no-tags --no-recurse-submodules --filter=blob:none origin "$pin"
+          test "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" = "$pin"
+          git -C "$src" sparse-checkout set --no-cone "/packages/$PACKAGE/"
+          git -C "$src" -c credential.helper= checkout -q --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+          printf 'Tested upstream SHA: %s\nPackage: %s\n' "$pin" "$PACKAGE"
+          test -f "$src/packages/$PACKAGE/Package.swift"
+          df -Pk "$RUNNER_TEMP"
+          runner_env=(env -i "HOME=$root/home" "TMPDIR=$root/tmp" "PATH=$PATH" "LC_ALL=C")
+          if [ "${DEVELOPER_DIR:-}" != "" ]; then runner_env+=("DEVELOPER_DIR=$DEVELOPER_DIR"); fi
+          opts=(--package-path "$src/packages/$PACKAGE" --scratch-path "$root/swiftpm")
+          export NO_COLOR=1
+          if [ "$PACKAGE" = PlatformServices ]; then
+            "${runner_env[@]}" "${swift_cmd[@]}" test "${opts[@]}" --filter PlatformRegistryTests 2>&1 | tee "$root/test.log"
+            grep -F "Test Suite 'PlatformRegistryTests' passed" "$root/test.log"
+            grep -E 'Executed 7 tests?, with 0 failures' "$root/test.log"
+          else
+            "${runner_env[@]}" "${swift_cmd[@]}" build "${opts[@]}"
+            "${runner_env[@]}" "${swift_cmd[@]}" test "${opts[@]}" 2>&1 | tee "$root/test.log"
+            for suite in ChatHistoryChangesTests ChatHistoryPositionTests; do
+              grep -F "Test Suite '$suite' passed" "$root/test.log"
+              awk -v suite="$suite" '
+                index($0, "Test Suite " sprintf("%c", 39) suite sprintf("%c", 39) " started") { in_suite=1 }
+                in_suite && /Test Case .* passed/ { passed=1 }
+                index($0, "Test Suite " sprintf("%c", 39) suite sprintf("%c", 39) " passed") { in_suite=0 }
+                END { exit !passed }
+              ' "$root/test.log"
+            done
+          fi
+          printf '%s\n' 'PORTABLE_BASELINE_VERIFIED'
