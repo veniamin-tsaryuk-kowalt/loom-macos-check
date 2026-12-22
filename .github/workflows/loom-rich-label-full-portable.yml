@@ -1,0 +1,73 @@
+name: Loom rich Markdown labels full and baseline control
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  rich-label-full-portable:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Run all portable tests on the exact rich Markdown branch commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=28c4d9f47910e02ace1d048bf72e157d69b6d5c9
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=1 --no-tags --no-recurse-submodules https://github.com/veniamin-tsaryuk-kowalt/Loom.git "$pin"
+          test "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" = "$pin"
+          git -C "$src" -c credential.helper= checkout -q --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+          printf 'Loom commit: %s\n' "$pin"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C")
+          cd "$src"
+          export LOOM_PORTABLE=1
+          runenv+=("LOOM_PORTABLE=1")
+          swift --version
+          test -z "$(git status --porcelain --untracked-files=all)"
+          "${runenv[@]}" swift test --package-path "$src" --scratch-path "$tmp/portable-full" --jobs 2 2>&1 | tee "$tmp/portable.log"
+          grep -E 'Test Case .*testRichLinkLabelsEscapeASCIIPunctuationWithoutChangingCode.*passed' "$tmp/portable.log"
+          grep -F "Test Suite 'All tests' passed" "$tmp/portable.log"
+          printf '%s\n' LOOM_RICH_LABEL_FULL_PORTABLE_VERIFIED
+  clean-relayout-repro:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Run exact failing seed on unmodified upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=12cfe3d06d26e2b1891f6d69732b45c0b36d37b4
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=1 --no-tags --no-recurse-submodules https://github.com/TelegramMessenger/Loom.git "$pin"
+          test "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" = "$pin"
+          git -C "$src" -c credential.helper= checkout -q --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+          printf 'Loom commit: %s\n' "$pin"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C")
+          cd "$src"
+          export LOOM_PORTABLE=1
+          runenv+=("LOOM_PORTABLE=1")
+          swift --version
+          runenv+=("RELAYOUT_FUZZ_FIRST=93" "RELAYOUT_FUZZ_SEEDS=1" "RELAYOUT_FUZZ_STEPS=3" "RELAYOUT_FUZZ_REPORT=1")
+          test -z "$(git status --porcelain --untracked-files=all)"
+          status=0
+          "${runenv[@]}" swift test --package-path "$src" --scratch-path "$tmp/clean-fuzz" --jobs 2 --filter RelayoutFuzzTests.testRandomTreesAndEditsLayOutLikeAFreshRuntime >"$tmp/fuzz.log" 2>&1 || status=$?
+          tail -n 180 "$tmp/fuzz.log"
+          if [ "$status" -eq 0 ]; then
+            grep -E 'Test Case .*testRandomTreesAndEditsLayOutLikeAFreshRuntime.*passed' "$tmp/fuzz.log"
+            printf '%s\n' LOOM_CLEAN_RELAYOUT_SEED93_DID_NOT_REPRODUCE
+          else
+            grep -E 'RelayoutFuzzTests[.]swift:[0-9]+: error:.*seed 93 step 2 size CGSize\(width: 320[.]0, height: 800[.]0\).*full-relayout-matches-fresh true.*y: 41[.]0.*y: 61[.]0' "$tmp/fuzz.log"
+            grep -E 'Test Case .*testRandomTreesAndEditsLayOutLikeAFreshRuntime.*failed' "$tmp/fuzz.log"
+            printf '%s\n' LOOM_CLEAN_RELAYOUT_SEED93_REPRODUCED
+          fi
