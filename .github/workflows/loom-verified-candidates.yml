@@ -11,7 +11,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pin=dadd4589adb2f4de00a1449070121806295faeb1
+          pin=e6ec664810da0dbacc5fcda808820b36e91e7ec4
           tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
           src="$tmp/src"
           export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
@@ -89,7 +89,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pin=dadd4589adb2f4de00a1449070121806295faeb1
+          pin=e6ec664810da0dbacc5fcda808820b36e91e7ec4
           tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
           src="$tmp/src"
           export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
@@ -200,7 +200,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pin=dadd4589adb2f4de00a1449070121806295faeb1
+          pin=e6ec664810da0dbacc5fcda808820b36e91e7ec4
           tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
           src="$tmp/src"
           export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
