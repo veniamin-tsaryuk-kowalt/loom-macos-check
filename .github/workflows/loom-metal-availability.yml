@@ -1,0 +1,68 @@
+name: Loom MetalGlass availability
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  metal-availability:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - name: Reproduce and verify the LoomUI deployment-target build
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=1e9b4965f47bcf6a0ef55ab221a91c654b8e27e8
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-engine.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          git init -q --template= "$src"
+          git -C "$src" config core.hooksPath /dev/null
+          git -C "$src" -c credential.helper= fetch --depth=1 --no-tags --no-recurse-submodules https://github.com/TelegramMessenger/Loom.git "$pin"
+          test "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" = "$pin"
+          git -C "$src" -c credential.helper= checkout -q --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+          printf 'Loom commit: %s\n' "$pin"
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C")
+          cd "$src"
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          runenv+=("DEVELOPER_DIR=$DEVELOPER_DIR")
+          test "$(uname -m)" = arm64
+          uname -m
+          sw_vers
+          df -h "$RUNNER_TEMP"
+          xcodebuild -version | grep -Fx 'Build version 17F113'
+          xcrun swift --version
+          grep -F 'platforms: [.macOS(.v10_13), .iOS(.v15)]' Package.swift
+          test -z "$(git status --porcelain)"
+          args=(--package-path "$src" --scratch-path "$tmp/native-metal" --jobs 2 --target LoomUI -v)
+          baseline=0
+          "${runenv[@]}" xcrun swift build "${args[@]}" >"$tmp/before.log" 2>&1 || baseline=$?
+          tail -n 100 "$tmp/before.log"
+          test "$baseline" -ne 0
+          grep -m 1 -E -- '-target arm64-apple-macosx10[.]13([.][0-9]+)?( |$)' "$tmp/before.log"
+          for api in gpuEndTime gpuStartTime; do
+            grep -E "MetalGlass[.]swift:[0-9]+:[0-9]+: error: '$api' is only available in macOS 10[.]15 or newer" "$tmp/before.log"
+          done
+          printf '%s\n' LOOM_METAL_AVAILABILITY_BASELINE_REPRODUCED
+          cat > "$tmp/availability.patch" <<'PATCH_EOF'
+          --- a/Sources/LoomUI/MetalGlass.swift
+          +++ b/Sources/LoomUI/MetalGlass.swift
+          @@ -810,7 +810,7 @@
+                   let done = completions
+                   cb.addCompletedHandler { cb in
+                       let ok = cb.error == nil
+          -            let seconds = (cb.gpuEndTime - cb.gpuStartTime) / Double(max(1, done.count))
+          +            let seconds = cb.loomGPUSeconds / Double(max(1, done.count))
+                       DispatchQueue.main.async {
+                           CATransaction.begin()
+                           for completion in done { completion(ok, seconds) }
+          PATCH_EOF
+          git apply --check "$tmp/availability.patch"
+          git apply "$tmp/availability.patch"
+          git diff --check
+          test "$(git diff --name-only)" = 'Sources/LoomUI/MetalGlass.swift'
+          "${runenv[@]}" xcrun swift build "${args[@]}" 2>&1 | tee "$tmp/after.log"
+          grep -m 1 -E -- 'swift-frontend.*MetalGlass[.]swift' "$tmp/after.log"
+          grep -F "Build of target: 'LoomUI' complete!" "$tmp/after.log"
+          printf '%s\n' LOOM_METAL_AVAILABILITY_FIXED_BUILD_VERIFIED
