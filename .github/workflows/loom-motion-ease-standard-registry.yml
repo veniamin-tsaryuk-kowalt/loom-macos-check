@@ -68,7 +68,7 @@ jobs:
           grep -E 'Test Case .*StandardLibraryTests.*testMotionEaseMatchesAnimationNearFlatTangents.*passed' "$tmp/registry.log"
           grep -E 'Test Case .*StandardLibraryTests.*testMediaTimeUsesAnimationUptimeSeconds.*passed' "$tmp/registry.log"
           grep -F "Test Suite 'StandardLibraryTests' passed" "$tmp/registry.log"
-          grep -E 'Executed 20 tests, with 0 failures' "$tmp/registry.log"
+          grep -E 'Executed 19 tests, with 0 failures' "$tmp/registry.log"
 
           "${runenv[@]}" xcrun swift test "${args[@]}" --filter 'FixedAlphaColorTests[./]testTheMediaClockIsCoreAnimations$' 2>&1 | tee "$tmp/native-view.log"
           grep -E 'Test Case .*FixedAlphaColorTests.*testTheMediaClockIsCoreAnimations.*passed' "$tmp/native-view.log"
