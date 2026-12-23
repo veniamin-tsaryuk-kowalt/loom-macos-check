@@ -1,94 +1,152 @@
-name: Loom portable baseline matrix
+name: Loom portable navigation swipe gate
 on:
   workflow_dispatch:
 permissions: {}
 jobs:
-  portable-tests:
-    name: ${{ matrix.label }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+  swipe-policy:
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
-          - label: PlatformServices macOS
-            runner: macos-26
-            package: PlatformServices
-          - label: ChatHistoryPosition macOS
-            runner: macos-26
-            package: ChatHistoryPosition
-          - label: ChatHistoryPosition Ubuntu build (no XCTest)
-            runner: ubuntu-26.04
-            package: ChatHistoryPosition
-    env:
-      PACKAGE: ${{ matrix.package }}
-      GIT_CONFIG_NOSYSTEM: '1'
-      GIT_CONFIG_GLOBAL: /dev/null
-      GIT_TERMINAL_PROMPT: '0'
-      GIT_ALLOW_PROTOCOL: https
+          - runner: ubuntu-26.04
+            label: Linux portable module
+          - runner: macos-26-intel
+            label: macOS Intel native integration
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     steps:
-      - name: Fetch exact public package and run its baseline
+      - name: Verify the exact swipe candidate against the repository package
         shell: bash
         run: |
           set -euo pipefail
-          pin=a34932e24f77df428cf2b3c33c21cb3a4586fef7
-          case "$PACKAGE" in
-            PlatformServices|ChatHistoryPosition) ;;
-            *) exit 2 ;;
-          esac
-          printf 'ImageOS=%s ImageVersion=%s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
-          if [ "$(uname -s)" = Darwin ]; then
-            export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
-            test "$(uname -m)" = arm64
-            sw_vers
-            xcodebuild -version | grep -Fx 'Build version 17F113'
-            swift_cmd=(xcrun swift)
-          else
-            test "$PACKAGE" = ChatHistoryPosition
-            test -r /etc/os-release
-            grep -E '^(ID|VERSION_ID)=' /etc/os-release
-            grep -Eq '^ID="?ubuntu"?$' /etc/os-release
-            grep -Eq '^VERSION_ID="?26[.]04"?$' /etc/os-release
-            swift_cmd=(swift)
-          fi
-          "${swift_cmd[@]}" --version
-          root="$(mktemp -d "$RUNNER_TEMP/loom-portable.XXXXXX")"
-          src="$root/src"
-          mkdir "$root/home" "$root/tmp"
+          base=daabbe3c6ed3f6c23e23a890ab70b94e60cd1f6d
+          candidate=ae9a9c7bdfad9ab7cc0d7597e23f3f14f7b05a3b
+          tmp="$(mktemp -d "$RUNNER_TEMP/loom-swipe.XXXXXX")"
+          src="$tmp/src"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
           git init -q --template= "$src"
           git -C "$src" config core.hooksPath /dev/null
-          git -C "$src" remote add origin https://github.com/TelegramMessenger/telegram-macos.git
-          git -C "$src" -c credential.helper= fetch --depth=1 --no-tags --no-recurse-submodules --filter=blob:none origin "$pin"
-          test "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" = "$pin"
-          git -C "$src" sparse-checkout set --no-cone "/packages/$PACKAGE/"
-          git -C "$src" -c credential.helper= checkout -q --detach FETCH_HEAD
-          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
-          printf 'Tested upstream SHA: %s\nPackage: %s\n' "$pin" "$PACKAGE"
-          test -f "$src/packages/$PACKAGE/Package.swift"
-          df -Pk "$RUNNER_TEMP"
-          runner_env=(env -i "HOME=$root/home" "TMPDIR=$root/tmp" "PATH=$PATH" "LC_ALL=C")
-          if [ "${DEVELOPER_DIR:-}" != "" ]; then runner_env+=("DEVELOPER_DIR=$DEVELOPER_DIR"); fi
-          opts=(--package-path "$src/packages/$PACKAGE" --scratch-path "$root/swiftpm")
-          export NO_COLOR=1
-          if [ "$PACKAGE" = PlatformServices ]; then
-            "${runner_env[@]}" "${swift_cmd[@]}" test "${opts[@]}" --filter PlatformRegistryTests 2>&1 | tee "$root/test.log"
-            grep -F "Test Suite 'PlatformRegistryTests' passed" "$root/test.log"
-            grep -E 'Executed 7 tests?, with 0 failures' "$root/test.log"
-          else
-            "${runner_env[@]}" "${swift_cmd[@]}" build "${opts[@]}"
-            if [ "$(uname -s)" != Darwin ]; then
-              printf '%s\n' 'PORTABLE_LINUX_BUILD_VERIFIED; XCTest not run: pinned UnitsTests imports QuartzCore.'
-              exit 0
-            fi
-            "${runner_env[@]}" "${swift_cmd[@]}" test "${opts[@]}" 2>&1 | tee "$root/test.log"
-            for suite in ClassifierScenarioTests MotionPlanScenarioTests ChangeLocationTests KeepPositionTests PositionRegressionTests UnitsTests; do
-              grep -F "Test Suite '$suite' passed" "$root/test.log"
-              awk -v suite="$suite" '
-                index($0, "Test Suite " sprintf("%c", 39) suite sprintf("%c", 39) " started") { in_suite=1 }
-                in_suite && /Test Case .* passed/ { passed=1 }
-                index($0, "Test Suite " sprintf("%c", 39) suite sprintf("%c", 39) " passed") { in_suite=0 }
-                END { exit !passed }
-              ' "$root/test.log"
-            done
+          git -C "$src" -c credential.helper= fetch --depth=2 --no-tags --no-recurse-submodules https://github.com/veniamin-tsaryuk-kowalt/Loom.git "$candidate"
+          cd "$src"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$candidate"
+          test "$(git rev-parse "$candidate^")" = "$base"
+          diff -u <(printf '%s\n' \
+            Package.swift \
+            Sources/LoomNavigation/HorizontalScrollConsumer.swift \
+            Sources/LoomNavigation/NavigationController.swift \
+            Sources/LoomNavigation/Portable/HorizontalScrollConsumer.swift \
+            Sources/LoomNavigation/Portable/SwipeTracker.swift \
+            Sources/LoomNavigation/SwipeTracker.swift \
+            Tests/LoomNavigationTests/PortableSwipePolicyTests.swift) \
+            <(git diff --name-only --no-renames "$base" "$candidate")
+          git diff --check "$base" "$candidate"
+          git diff --no-ext-diff --unified=0 "$base" "$candidate" -- Sources/ > "$tmp/sources.diff"
+          apple_import='[[:space:]]*(@[[:alnum:]_()]+[[:space:]]+)*import[[:space:]]+(AppKit|CoreGraphics|QuartzCore|CoreText|CoreImage|Metal|MetalKit|AVFoundation|SwiftUI|UIKit|CoreVideo|CoreAudio|VideoToolbox)([[:space:]]|[.]|$)'
+          removed="$(awk -v pattern="^[-]$apple_import" '$0 ~ pattern { n++ } END { print n+0 }' "$tmp/sources.diff")"
+          added="$(awk -v pattern="^[+]$apple_import" '$0 ~ pattern { n++ } END { print n+0 }' "$tmp/sources.diff")"
+          test "$removed" -eq 1
+          test "$added" -eq 0
+          grep -Fx -- '-import AppKit' "$tmp/sources.diff"
+          git checkout -q --detach "$candidate"
+          test "$(git rev-parse HEAD)" = "$candidate"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          printf 'Loom commit: %s\n' "$candidate"
+          printf 'Apple imports in Sources/: %s removed, %s added\n' "$removed" "$added"
+
+          mkdir "$tmp/home" "$tmp/tmp"
+          runenv=(env -i "HOME=$tmp/home" "TMPDIR=$tmp/tmp" "PATH=$PATH" "LC_ALL=C")
+          args=(--package-path "$src" --scratch-path "$tmp/build" --jobs 2)
+          suites=(LoomPortableSwipePolicyTests)
+          native_cases=()
+          case "$RUNNER_OS" in
+            Linux)
+              runenv+=("LOOM_PORTABLE=1")
+              swift_command=(swift)
+              filter=LoomPortableSwipePolicyTests
+              "${runenv[@]}" "${swift_command[@]}" package describe --type json > "$tmp/package.json"
+              python3 - "$tmp/package.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as file:
+              package = json.load(file)
+          targets = [target for target in package["targets"] if target["name"] == "LoomNavigation"]
+          products = [product for product in package["products"] if product["name"] == "LoomNavigation"]
+          assert len(targets) == len(products) == 1, (targets, products)
+          target, = targets
+          product, = products
+          assert target["path"] == "Sources/LoomNavigation/Portable", target
+          assert sorted(target["sources"]) == [
+              "HorizontalScrollConsumer.swift", "SwipeTracker.swift"
+          ], target
+          assert not target.get("target_dependencies", []), target
+          assert product["targets"] == ["LoomNavigation"], product
+          tests = [target for target in package["targets"] if target["name"] == "LoomNavigationTests"]
+          assert len(tests) == 1 and tests[0]["target_dependencies"] == ["LoomNavigation"], tests
+          print("Verified portable LoomNavigation target/product, two sources and production test dependency")
+          PY
+              ;;
+            macOS)
+              export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+              runenv+=("DEVELOPER_DIR=$DEVELOPER_DIR")
+              test "$(uname -m)" = x86_64
+              sw_vers
+              xcodebuild -version | grep -Fx 'Build version 17F113'
+              swift_command=(xcrun swift)
+              suites+=(LoomSwipeTrackerTests SwipeScrollWheelTests SectionDirectionTests)
+              native_cases=(
+                testOnlyAnActiveHorizontalAncestorConsumesTheSwipe
+                testFingerDeltaFollowsScrollDirectionAndLayoutDirection
+                testTheFirstMoveStartsAtZeroAndLaterMovesAccumulateTowardTheDirection
+                testFinishingPreservesTravelAndAbortingNeverCommits
+                testDistancePastAQuarterCommitsAndACancelNeverFlings
+                testAFastShortSwipeFlingsOnlyRightAfterItsLastMove
+                testFlingProjectsIntoTheRequestedDirectionAndRequiresAStage
+                testPreloadedStackShowsOnlyTheFinalPageWithoutMotion
+                testStackAndInteractiveTransitionCommitFromTheTrackedDistance
+                testAPauseResetsTheVelocity
+                testAVerticalTrackpadScrollWithSidewaysDriftScrollsTheListInsideASwipeArea
+                testAHorizontalTrackpadSwipeStillPages
+                testCancelledSwipeNeverRequestsASelection
+                testReleasedSwipeWaitsForTheRequestedPage
+                testRightToLeftPutsTheNextSectionOnTheLeft
+                testRightToLeftFingerMovingRightRevealsTheNextSectionAndReleaseSwitches
+                testSwitchingTheInterfaceDirectionLiveMovesTheSectionsOver
+                testLeftToRightKeepsTheNextSectionOnTheRight
+              )
+              filter='LoomPortableSwipePolicyTests|LoomSwipeTrackerTests|SwipeScrollWheelTests|SectionDirectionTests'
+              ;;
+            *)
+              echo "Unsupported runner: $RUNNER_OS" >&2
+              exit 1
+              ;;
+          esac
+
+          uname -m
+          df -h "$RUNNER_TEMP"
+          "${runenv[@]}" "${swift_command[@]}" --version
+          "${runenv[@]}" "${swift_command[@]}" test "${args[@]}" --filter "$filter" 2>&1 | tee "$tmp/swipe-tests.log"
+          portable_cases=(
+            testHorizontalGestureDirectionUsesLayoutAndScrollInversion
+            testHorizontalOwnershipReachesTheFirstActiveAncestor
+            testCancellationAndCompletedStatesPreserveMeasuredDistance
+            testShortFlingRequiresRecentVelocityInTheRequestedDirection
+          )
+          for suite in "${suites[@]}"; do
+            grep -F "Test Suite '$suite' passed" "$tmp/swipe-tests.log"
+          done
+          for name in "${portable_cases[@]}" "${native_cases[@]}"; do
+            grep -E "Test Case .* $name.*passed|Test Case .*[.]$name.*passed" "$tmp/swipe-tests.log"
+          done
+          grep -E 'Executed [1-9][0-9]* tests?, with 0 failures' "$tmp/swipe-tests.log"
+          passed="$(awk '/^Test Case .* passed / { count++ } END { print count+0 }' "$tmp/swipe-tests.log")"
+          skipped="$(awk '/^Test Case .* skipped / { count++ } END { print count+0 }' "$tmp/swipe-tests.log")"
+          test "$passed" -gt 0
+          test "$skipped" -eq 0
+          if [[ "$RUNNER_OS" = Linux ]]; then
+            test "$passed" -eq 4
           fi
-          printf '%s\n' 'PORTABLE_BASELINE_VERIFIED'
+          printf 'XCTest: %s passed; %s skipped\n' "$passed" "$skipped"
+          printf '%s\n' LOOM_SWIPE_POLICY_WITNESS_VERIFIED
