@@ -75,8 +75,6 @@ jobs:
           grep -F "Test Suite 'FixedAlphaColorTests' passed" "$tmp/native-view.log"
           grep -E 'Executed 1 test, with 0 failures' "$tmp/native-view.log"
           skipped="$(awk '/^Test Case .* skipped / { n++ } END { print n+0 }' "$tmp/registry.log" "$tmp/native-view.log")"
-          printf 'XCTest skips in the selected suites: %s
-' "$skipped"
+          printf 'XCTest skips in the selected suites: %s\n' "$skipped"
           test "$skipped" -eq 0
-          printf '%s
-' LOOM_1449_MOTION_MEDIA_NATIVE_GATE_VERIFIED
+          printf '%s\n' LOOM_1449_MOTION_MEDIA_NATIVE_GATE_VERIFIED
